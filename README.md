@@ -1,3 +1,4 @@
+ github
 # exercicio-git
 
 Este é um projeto HTML com versionamento Git e publicação no GitHub.
@@ -6,3 +7,6 @@ Este é um projeto HTML com versionamento Git e publicação no GitHub.
 
 Repositório remoto configurado como origin:
 https://github.com/LuizEduardo-Du/exercicio-git
+=======
+# Inicio em ADS
+ main
