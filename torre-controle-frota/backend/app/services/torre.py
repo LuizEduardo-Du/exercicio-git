@@ -8,6 +8,7 @@ from ..adapters.repositories.memoria import RepoMemoria
 from ..adapters.sources.base import CteRegistro, SourceAdapter
 from ..domain.alertas import MotorAlertas
 from ..domain.gps import Entrega, Local
+from ..domain.incidentes import GestorIncidentes
 from ..domain.modelos import (
     Conflito,
     EventoViagem,
@@ -33,6 +34,11 @@ class Torre:
         self.fonte, self.clock = fonte, clock
         self.locais: list[Local] = locais or []
         self.params = params or Parametros()
+        self.incidentes = GestorIncidentes()
+        self.cadeias: dict[str, list[str]] = {}       # regra -> cadeia de escalonamento (tabela regra_alerta)
+        self.plantao_aberto = False
+        self.fontes_ok: dict[str, datetime] = {}      # última leitura OK por fonte (execucao_ingestao)
+        self.panico_pendente: list[str] = []
         self.rotas = {(r.origem, r.destino): r for r in rotas}
         self.rotas_id = {r.id: r for r in rotas}
         self.repo = RepoMemoria()
@@ -116,6 +122,7 @@ class Torre:
         v.eventos.append(EventoViagem(agora, "ABERTURA", f"Aberta pelo CT-e {r.chave}"
                                       + (" (início estimado: contingência)" if snap.inicio_estimado else ""), autor))
         v.cliente, v.reboques = r.cliente, list(r.reboques)
+        v.produto, v.numero_onu, v.classe_risco = r.produto, r.numero_onu, r.classe_risco
         por_nome = {loc.nome: loc for loc in self.locais}
         for nome in r.entregas_extra:  # entregas intermediárias (multi-entrega, RF-26)
             if nome in por_nome:
@@ -158,7 +165,11 @@ class Torre:
                 self.alertas.resolver_do_escopo(esc, f"viagem {v.fase.value.lower()}", agora)
                 continue
             self._gps(v, agora)
-            c = recalcular(v, self.rotas_id[v.rota_id], agora)
+            from . import motor
+            jor, eta = motor.atualizar_eta(self, v, agora)
+            c = recalcular(v, self.rotas_id[v.rota_id], agora, eta)
+            motor.avaliar_conformidade_viagem(self, v, agora)
+            motor.avaliar_regras(self, v, agora, jor)
             if not v.ativa:  # o GPS pode ter encerrado a fase (ex.: não ocorre hoje; proteção)
                 continue
             recente = (agora - v.eventos[0].em) < timedelta(minutes=30)
@@ -169,15 +180,60 @@ class Torre:
                                  f"passa da margem do prazo", agora, v.id)
             self.alertas.avaliar("PRAZO_ESTOURADO", esc, c.situacao == Situacao.ATRASADA, Severidade.CRITICO,
                                  f"#{v.numero} {v.placa}: prazo contratual vencido", agora, v.id)
+        for vid in dict.fromkeys(self.panico_pendente):
+            from . import motor
+            motor.abrir_emergencia(self, vid, "RASTREADOR", "sistema", "botão de pânico acionado")
+        self.panico_pendente.clear()
         for cf in self.repo.conflitos.values():
             esc = f"conflito:{cf.id}"
             if cf.status == "ABERTO":
-                self.alertas.avaliar("CONFLITO_VINCULO", esc, True, Severidade.CRITICO,
-                                     f"{cf.tipo}: {cf.descricao}", agora)
+                canc = cf.tipo == "CANCELAMENTO_COM_MOVIMENTO"
+                self.alertas.avaliar("CANCELAMENTO_COM_MOVIMENTO" if canc else "CONFLITO_VINCULO", esc, True, Severidade.CRITICO,
+                                     f"{cf.tipo}: {cf.descricao}", agora, cf.payload.get("viagem") if canc else None)
             else:
                 self.alertas.resolver_do_escopo(esc, "conflito resolvido", agora)
+        self._fontes_defasadas(agora)
+        from . import motor
+        motor.escalonar(self, agora)
+        self.incidentes.sincronizar(self.alertas.alertas, agora)
         self.heartbeat_em = self.clock()
         self.ultima_duracao_ms = int((self.heartbeat_em - t0).total_seconds() * 1000)
+
+    def _fontes_defasadas(self, agora: datetime) -> None:
+        p = self.params
+        if self.ultima_leitura_ok_em is not None:
+            self.fontes_ok[self.fonte.nome] = self.ultima_leitura_ok_em
+        for nome, ok_em in self.fontes_ok.items():
+            idade = (agora - ok_em).total_seconds() / 60
+            self.alertas.avaliar("FONTE_DEFASADA", f"fonte:{nome}", idade > p.fonte_defasada_min,
+                                 Severidade.CRITICO if idade > p.fonte_defasada_critico_min else Severidade.ATENCAO,
+                                 f"Fonte {nome} sem leitura há {idade:.0f} min", agora)
+
+    def avaliar_motor(self, idade_heartbeat_s: float | None, ciclo_s: float) -> None:
+        """MOTOR_PARADO: avaliado pela API (o worker morto não pode avisar que morreu) — §10.7."""
+        agora = self.clock()
+        parado = idade_heartbeat_s is not None and idade_heartbeat_s > self.params.motor_parado_ciclos * ciclo_s
+        self.alertas.avaliar("MOTOR_PARADO", "sistema", parado, Severidade.CRITICO,
+                             f"Worker sem heartbeat há {(idade_heartbeat_s or 0) / 60:.0f} min", agora)
+        self.incidentes.sincronizar(self.alertas.alertas, agora)
+
+    def reconhecer_incidente(self, incidente_id: str, autor: str) -> None:
+        """Um ACK no incidente reconhece todos os alertas abertos dele naquele momento."""
+        agora, inc = self.clock(), self.incidentes.incidentes[incidente_id]
+        for a in self.alertas.alertas.values():
+            if a.incidente_id == incidente_id and a.status == "ABERTO":
+                self.alertas.reconhecer(a.id, autor, agora)
+        if inc.status == "ABERTO":
+            inc.status, inc.responsavel = "EM_TRATATIVA", autor
+
+    def resolver_incidente(self, incidente_id: str, motivo: str, autor: str) -> None:
+        if not motivo.strip():
+            raise ValueError("motivo obrigatório")
+        agora, inc = self.clock(), self.incidentes.incidentes[incidente_id]
+        for a in self.alertas.alertas.values():
+            if a.incidente_id == incidente_id and a.status != "RESOLVIDO":
+                self.alertas.resolver(a.id, motivo, autor, agora)
+        inc.status, inc.resolvido_em, inc.resolucao = "RESOLVIDO", agora, f"{autor}: {motivo}"
 
     def _gps(self, v: Viagem, agora: datetime) -> None:
         """Processa as posições da janela e avalia os alertas que dependem de GPS (§10.7)."""

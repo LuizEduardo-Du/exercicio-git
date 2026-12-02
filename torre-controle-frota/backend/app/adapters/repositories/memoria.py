@@ -15,6 +15,7 @@ class RepoMemoria:
         self.posicoes: dict[str, list] = {}   # viagem_id -> posições da janela de processamento
         self.macros: dict[str, list] = {}
         self.paradas_removidas: list[str] = []
+        self.conformidade_dados: dict[str, list] = {}   # viagem_id -> [(item, referencia, validade)]
         self.registros_vistos: dict[str, object] = {}  # chave -> CteRegistro lido neste ciclo (para persistir documentos)
 
     def viagem_ativa_do_veiculo(self, placa: str) -> Viagem | None:
@@ -30,3 +31,6 @@ class RepoMemoria:
 
     def carregar_janela(self, torre, v) -> None:  # o repositório em memória não tem posições persistidas
         self.posicoes.setdefault(v.id, [])
+
+    def carregar_conformidade(self, v) -> None:  # sem cadastro: tudo SEM_DADO
+        self.conformidade_dados.setdefault(v.id, [])

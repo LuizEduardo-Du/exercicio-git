@@ -104,7 +104,7 @@ def test_alertas_de_gps(pool, fonte, rast):
     executar_ciclo(pool, fonte, rast)
     ab = {(r, e.split(":")[0]) for r, e in q(pool, "SELECT regra, escopo FROM alerta WHERE status <> 'RESOLVIDO'")}
     regras = {r for r, _ in ab}
-    assert {"SEM_SAIDA_APOS_DOC", "SEM_SINAL", "PARADA_PENDENTE", "PERMANENCIA_DESTINO", "PRAZO_ESTOURADO"} <= regras
+    assert {"SEM_SAIDA_APOS_DOC", "SEM_SINAL", "PARADA_PENDENTE", "PERMANENCIA_DESTINO", "ATRASO_PROVAVEL"} <= regras
     sev = q(pool, "SELECT severidade FROM alerta WHERE regra='PARADA_PENDENTE'")[0][0]
     assert sev in ("ATENCAO", "CRITICO")
 

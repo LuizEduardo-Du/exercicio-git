@@ -11,7 +11,7 @@ from app.infra.seed_demo import semear
 from tests.conftest import DSN_ADMIN, DSN_APP
 
 DADOS = ("viagem_calculo, evento_viagem, alerta, conflito, documento_viagem, viagem, outbox_evento, auditoria, "
-         "sessao, worker_heartbeat, execucao_ingestao, veiculo, motorista, estado_demo")
+         "sessao, worker_heartbeat, execucao_ingestao, estado_demo, tratativa_alerta, incidente, conformidade_checagem, plantao, posicao, macro_rastreador")
 
 
 @pytest.fixture(scope="session")

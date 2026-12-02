@@ -27,8 +27,10 @@ def eta_so_tempo(inicio: datetime, agora: datetime, rota: Rota) -> tuple[datetim
             inicio + timedelta(hours=quantil(amostras, 0.8)))
 
 
-def recalcular(v: Viagem, rota: Rota, agora: datetime) -> Calculo:
-    """Atualiza e devolve o cálculo da viagem. Não altera a fase."""
+def recalcular(v: Viagem, rota: Rota, agora: datetime,
+               eta: tuple[datetime, datetime, str] | None = None) -> Calculo:
+    """Atualiza e devolve o cálculo da viagem. Não altera a fase. `eta` = (P50, P80, modo) vindo da simulação de jornada;
+    sem ele, usa o ETA por tempo (histórico da rota)."""
     c = v.calculo
     ref = v.chegada_em if v.chegada_em else agora
     c.horas_decorridas = max(0.0, (ref - v.inicio_em).total_seconds() / 3600)
@@ -36,10 +38,17 @@ def recalcular(v: Viagem, rota: Rota, agora: datetime) -> Calculo:
     c.calculado_em = agora
     if not v.ativa:
         return c
-    c.eta_p50, c.eta_p80 = eta_so_tempo(v.inicio_em, agora, rota)
-    c.modo_eta = "SO_TEMPO"
-
     prazo, s = v.prazo_contratual_em, v.snapshot
+    if v.chegada_destino_em is not None:  # já chegou (geocerca): o prazo foi cumprido ou não, em definitivo
+        c.eta_p50 = c.eta_p80 = v.chegada_destino_em
+        c.modo_eta, c.ciclos_ok = "CHEGOU", 0
+        c.situacao = Situacao.ATRASADA if v.chegada_destino_em > prazo else Situacao.NO_PRAZO
+        return c
+    if eta is not None:
+        c.eta_p50, c.eta_p80, c.modo_eta = eta
+    else:
+        c.eta_p50, c.eta_p80 = eta_so_tempo(v.inicio_em, agora, rota)
+        c.modo_eta = "SO_TEMPO"
     if agora > prazo:
         c.situacao = Situacao.ATRASADA  # não volta
         c.ciclos_ok = 0

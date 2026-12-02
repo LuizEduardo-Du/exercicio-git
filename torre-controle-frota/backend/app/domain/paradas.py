@@ -93,7 +93,7 @@ def _local_mais_proximo(lat: float, lon: float, locais: list[Local], p: Parametr
 
 
 def classificar_automatica(par: Parada, locais: list[Local], p: Parametros, agora: datetime,
-                           movimento_antes_min: float) -> None:
+                           movimento_antes_min: float, trabalho_antes_min: float = 0.0) -> None:
     """Primeira regra que se aplicar vence: macro → local cadastrado → jornada → PENDENTE. Não mexe em manual."""
     if par.manual:
         return
@@ -122,7 +122,9 @@ def classificar_automatica(par: Parada, locais: list[Local], p: Parametros, agor
             return set_("ORCADA", "DESCANSO_INTERJORNADA", "SISTEMA")
         if loc.tipo == "PONTO_PARADA":
             return set_("ORCADA", "PAUSA_DIRECAO" if dur < p.abastecimento_max_min else "REFEICAO", "SISTEMA")
-    if dur >= p.descanso_interjornada_min:
+    jornada_cheia = trabalho_antes_min >= p.jornada_normal_min + p.horas_extras_max_min - 15
+    if dur >= p.descanso_interjornada_min or (dur >= p.pausa_max_min and jornada_cheia):
+        # parada longa depois de uma jornada cheia é o descanso de 11 h em andamento (provisório até fechar)
         return set_("ORCADA", "DESCANSO_INTERJORNADA", "SISTEMA")
     if p.pausa_direcao_min <= dur <= p.pausa_max_min and movimento_antes_min >= p.pausa_janela_min:
         return set_("ORCADA", "PAUSA_DIRECAO", "SISTEMA")

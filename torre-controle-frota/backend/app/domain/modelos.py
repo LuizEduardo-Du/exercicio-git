@@ -62,6 +62,8 @@ class Rota:
     origem_local_id: str | None = None
     destino_local_id: str | None = None
     corredor: tuple[tuple[float, float], ...] = ()  # (lat, lon)
+    velocidade_p50_kmh: float | None = None
+    velocidade_p20_kmh: float | None = None
 
 
 @dataclass
@@ -93,7 +95,32 @@ class Parametros:
     parada_pendente_critico_min: int = 120
     permanencia_destino_h: float = 4.0
     janela_pre_cte_h: float = 12.0                # posições antes do CT-e (origem da espera)
-    versao_regras: str = "fase1-0.1"
+    # --- Motor de prazo (Fase 4) ---
+    direcao_continua_max_min: int = 330           # CTB art. 67-C  (parâmetro legal — validar com o jurídico)
+    aprox_limite_direcao_min: int = 300
+    jornada_normal_min: int = 480                 # CLT 235-C
+    horas_extras_max_min: int = 120               # até 4 h só se a convenção prever
+    refeicao_min: int = 60
+    refeicao_apos_trabalho_min: int = 360
+    tempo_espera_conta_jornada: bool = True       # ADI 5322
+    jornada_consumida_inicio_min: int = 60        # quando não se sabe a que horas a jornada começou (marca "incerta")
+    velocidade_padrao_kmh: float = 55.0
+    janela_velocidade_h: float = 3.0
+    amostra_velocidade_min: int = 8
+    passo_sim_min: int = 15
+    parada_nao_autorizada_min: int = 30
+    desvio_posicoes: int = 3
+    corredor_buffer_km: float = 5.0
+    fonte_defasada_min: int = 10
+    fonte_defasada_critico_min: int = 30
+    escalonamento_min: int = 15
+    adiamento_max_h: float = 4.0
+    conformidade_aviso_dias: int = 30
+    motor_parado_ciclos: int = 3
+    contatos_emergencia: list[Any] = field(default_factory=lambda: [
+        {"nome": "Bombeiros", "telefone": "193"}, {"nome": "SAMU", "telefone": "192"},
+        {"nome": "Polícia Rodoviária Federal", "telefone": "191"}])
+    versao_regras: str = "fase4"
 
 
 @dataclass
@@ -119,6 +146,8 @@ class Calculo:
     calculado_em: datetime | None = None
     cascata: dict[str, float] = field(default_factory=dict)
     dados_defasados: bool = False
+    degrau_previsto: bool = False
+    jornada: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -159,6 +188,14 @@ class Viagem:
     paradas: list[Any] = field(default_factory=list)
     entregas: list[Any] = field(default_factory=list)
     reboques: list[str] = field(default_factory=list)
+    # --- Fase 4 ---
+    produto: str | None = None
+    numero_onu: str | None = None
+    classe_risco: str | None = None
+    vel_media_kmh: float | None = None
+    desvio_consecutivo: int = 0
+    emergencia_macro_em: datetime | None = None   # última macro de pânico já tratada
+    conformidade: list[Any] = field(default_factory=list)
 
     @property
     def prazo_contratual_em(self) -> datetime:
@@ -223,3 +260,9 @@ class Alerta:
     resolvido_em: datetime | None = None
     resolucao: str | None = None
     historico: list[str] = field(default_factory=list)
+    incidente_id: str | None = None
+    nivel_escalonamento: int = 0
+    adiado_ate: datetime | None = None
+    adiado_motivo: str | None = None
+    contexto: dict[str, Any] = field(default_factory=dict)
+    tratativas: list[dict[str, Any]] = field(default_factory=list)

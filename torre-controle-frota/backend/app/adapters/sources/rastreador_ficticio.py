@@ -21,6 +21,8 @@ class Cenario:
     paradas: list[tuple[float, float, str | None]] = field(default_factory=list)   # (km, duração h, macro)
     apagao: list[tuple[float, float, float | None]] = field(default_factory=list)  # (de h, até h, liberado em h | None)
     outlier_h: float | None = None   # um ponto ruim isolado (ruído de GPS)
+    desvio: tuple[float, float, float] | None = None   # (km de, km até, deslocamento lateral em graus) — sai do corredor
+    panico_h: float | None = None    # botão de pânico acionado nesta hora após o CT-e
 
 
 CENARIOS = [
@@ -29,22 +31,25 @@ CENARIOS = [
                                     (km_do_local("Ponto de Parada Ibotirama"), 11.2, None)]),
     Cenario("DEF2B34", 40, 3, 55, [(300.0, 0.8, None), (km_do_local("Ponto de Parada Ibotirama"), 11.2, None)],
             apagao=[(6.0, 7.5, 8.5)], outlier_h=20.0),
-    Cenario("GHI3C45", 10, 1, 60, [(330.0, 1.6, None)]),   # parada longa sem motivo → PENDENTE
-    Cenario("JKL4D56", 2, 1.4, 60),
+    Cenario("GHI3C45", 10, 1, 60, [(120.0, 1.6, None)]),   # parada longa sem motivo → PENDENTE
+    Cenario("JKL4D56", 2, 1.4, 60, panico_h=1.9),
     Cenario("VWX8H90", 6, 99),
     Cenario("PQR6F78", 15, 1, 60, apagao=[(14.4, 999, None)]),
     Cenario("YZA9I01", 0, 99),
     Cenario("BCD0J12", 0, 99),
     Cenario("EFG1K23", 20, 1, 62, [(km_do_local("Cliente Barreiras"), 1.5, None)]),
+    Cenario("HIJ4M56", 7, 0.5, 60),                                           # 6,5 h de direção sem parar → limite excedido
+    Cenario("LMN5N67", 9, 1, 55, [(380.0, 1.5, None)], desvio=(250.0, 450.0, 0.12)),  # parada fora de ponto autorizado + desvio
 ]
 
 
 class RastreadorFicticio:
     nome = "rastreador-ficticio"
 
-    def __init__(self, base: datetime, intervalo_min: int = 3):
+    def __init__(self, base: datetime, intervalo_min: int = 3, cenarios: list[Cenario] | None = None):
         self.base, self.passo = base, timedelta(minutes=intervalo_min)
-        self._t0 = {c.placa: base - c.ha_h * H for c in CENARIOS}
+        self.cenarios = cenarios if cenarios is not None else CENARIOS
+        self._t0 = {c.placa: base - c.ha_h * H for c in self.cenarios}
 
     # --- trajetória determinística: km em função do tempo (horas após o CT-e) ---
     def _km(self, c: Cenario, h: float) -> tuple[float, bool, float]:
@@ -73,10 +78,14 @@ class RastreadorFicticio:
         lon += (((j >> 8) % 61) - 30) / 1e5 * 0.9
         if c.outlier_h is not None and abs(h - c.outlier_h) < 0.04:
             lat += 0.03
+        if c.desvio and c.desvio[0] <= km <= c.desvio[1]:
+            lat += c.desvio[2]
         macro = None
         for skm, d, m in c.paradas:
             if m and parado and abs(km - skm) < 0.01 and h - (self._t_inicio_parada(c, skm)) < 0.06:
                 macro = m
+        if c.panico_h is not None and abs(h - c.panico_h) < self.passo.total_seconds() / 7200:
+            macro = "PANICO"
         vel = 0.0 if parado else c.vel + ((j >> 16) % 7) - 3
         return PosicaoBruta(c.placa, t, t + timedelta(seconds=20), lat, lon, round(vel, 1),
                             ignicao=(not parado) or dur < 0.2, macro=macro)
@@ -92,7 +101,7 @@ class RastreadorFicticio:
 
     def ler(self, recebido_depois_de: datetime, agora: datetime) -> list[PosicaoBruta]:
         out: list[PosicaoBruta] = []
-        for c in CENARIOS:
+        for c in self.cenarios:
             t0 = self._t0[c.placa]
             t = self.base - timedelta(hours=c.ha_h + 4)
             t -= timedelta(seconds=(t - self.base).total_seconds() % self.passo.total_seconds())  # grade fixa

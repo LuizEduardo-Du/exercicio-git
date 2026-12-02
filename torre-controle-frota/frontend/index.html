@@ -42,13 +42,14 @@
   .seg{display:flex;height:26px;border-radius:5px;overflow:hidden;margin:6px 0} .seg i{display:block;height:100%}
   .leg span{display:inline-block;margin:2px 10px 2px 0;font-size:12px} .leg b{display:inline-block;width:10px;height:10px;margin-right:4px;border-radius:2px}
   .tl{max-height:260px;overflow:auto;font-size:13px} .tl div{padding:3px 0;border-top:1px solid var(--br)}
-  .x{float:right}
+  .x{float:right} .esc{font-size:11px;background:#5c2b2b;color:#ffb3b3;padding:1px 6px;border-radius:8px;margin-left:4px} .deg{font-size:11px;background:#3a2f12;color:var(--amar);padding:1px 6px;border-radius:8px}
+  .chip{display:inline-block;font-size:11px;padding:2px 7px;border-radius:8px;margin:2px;background:#2a3544} .chip.VENCIDO{background:#5c2b2b;color:#ffb3b3} .chip.A_VENCER,.chip.SEM_DADO{background:#3a3112;color:var(--amar)} .chip.OK{background:#12341f;color:var(--verde)}
 </style>
 </head>
 <body>
 <div id="login" hidden>
   <h1>Torre de Controle da Frota</h1>
-  <p><span class="selo">DADOS FICTÍCIOS — Fase 3</span></p>
+  <p><span class="selo">DADOS FICTÍCIOS — Fase 4</span></p>
   <input id="u" placeholder="usuário" autocomplete="username">
   <input id="s" type="password" placeholder="senha" autocomplete="current-password">
   <button id="entrar">Entrar</button> <span id="erro" style="color:var(--verm)"></span>
@@ -57,16 +58,18 @@
   <header>
     <h1>Torre de Controle da Frota</h1><span class="selo">DADOS FICTÍCIOS</span>
     <span class="sp"></span><span id="rt" style="font-size:12px"></span><span id="ref" style="color:var(--mut)"></span>
-    <span id="quem" style="color:var(--mut)"></span><button id="sair">Sair</button>
+    <span id="quem" style="color:var(--mut)"></span><button id="som">🔔 som</button><button id="plantao" class="acoes"></button><button id="sair">Sair</button>
   </header>
   <div class="faixa" id="faixa"></div>
+  <div class="faixa" id="faixaleg" style="background:var(--amar)"></div>
+  <div class="faixa" id="emerg" style="background:#b00020;color:#fff;font-size:17px"></div>
   <div class="kpis" id="kpis"></div>
   <main>
     <section><h2>Viagens ativas (maior consumo do SLA primeiro)</h2>
-      <table><thead><tr><th>#</th><th>Placa / Motorista</th><th>Situação / Movimento</th><th>SLA consumido</th><th>Prazo contratual</th><th>ETA P50 / P80 (sem GPS)</th><th class="acoes"></th></tr></thead>
+      <table><thead><tr><th>#</th><th>Placa / Motorista</th><th>Situação / Movimento</th><th>SLA consumido</th><th>Prazo contratual</th><th>ETA P50 / P80</th><th class="acoes"></th></tr></thead>
       <tbody id="viagens"></tbody></table></section>
     <div>
-      <section style="margin-bottom:12px"><h2>Alertas abertos</h2><div id="alertas"></div></section>
+      <section style="margin-bottom:12px"><h2>Incidentes (1 por viagem)</h2><div id="incidentes"></div><h2 style="margin-top:10px">Alertas do sistema</h2><div id="alertas"></div></section>
       <section><h2>Fila de conflitos</h2><div id="conflitos"></div></section>
     </div>
   </main>
@@ -103,7 +106,8 @@ function mostrarLogin(){ if (es) es.close(); clearInterval(timer); $('app').hidd
 async function acao(fn){ try { await fn(); await carregar(); } catch(e){ alert(e.message); } }
 
 async function carregar() {
-  const [res, vs, al, cf] = await Promise.all([api('/dashboard/resumo'), api('/viagens'), api('/alertas'), api('/conflitos?status=ABERTO')]);
+  const [res, vs, al, cf, inc, pl] = await Promise.all([api('/dashboard/resumo'), api('/viagens'), api('/alertas'), api('/conflitos?status=ABERTO'), api('/incidentes'), api('/plantoes/atual')]);
+  painelExtra(res, al, inc, pl);
   $('ref').textContent = 'atualizado ' + fmt(new Date());
   const fx = $('faixa'), idade = res.motor.idade_s;
   const parado = res.motor.parado, fonteErro = res.fonte.erro;
@@ -117,10 +121,10 @@ async function carregar() {
       <td><span class="tag ${v.cor}">${ROT[c.situacao]}</span><br><span class="mov ${v.movimento}">${esc(v.movimento.replace('_',' ').toLowerCase())}</span>${v.km_percorridos!=null?` <small>km ${v.km_percorridos}</small>`:''}</td>
       <td><div class="barra"><i style="width:${pct}%;background:${cor}"></i></div><small>${c.pct_sla.toFixed(0)}% (${c.horas_decorridas.toFixed(1)} h)</small></td>
       <td>${fmt(v.prazo_contratual_em)}${v.snapshot.inicio_estimado?' <small>(início estimado)</small>':''}</td>
-      <td>${fmt(c.eta_p50)}<br><small>${fmt(c.eta_p80)}</small></td>
+      <td>${fmt(c.eta_p50)}${c.degrau_previsto?' <span class="deg" title="exige um descanso de 11 h além do orçamento">degrau 11 h</span>':''}<br><small>${fmt(c.eta_p80)} · ${c.modo_eta==='SIMULACAO_GPS'?'simulação de jornada':c.modo_eta==='CHEGOU'?'chegou':'por tempo (sem GPS)'}</small></td>
       <td class="acoes">${v.fase==='DOCUMENTADA'?`<button data-sai="${v.id}" data-v="${v.version}">Saiu</button>`:''}<button data-baixa="${v.id}" data-v="${v.version}">Dar baixa</button></td></tr>`;
   }).join('') || '<tr><td colspan="7">Nenhuma viagem ativa</td></tr>';
-  $('alertas').innerHTML = al.map(a => `<div class="item ${a.severidade}"><b>${esc(a.regra)}</b> · ${esc(a.severidade)} · <small>${esc(a.status)}</small><br>${esc(a.mensagem)}<br><small>${fmt(a.aberto_em)}${a.reconhecido_por?' · ACK '+esc(a.reconhecido_por):''}</small>
+  $('alertas').innerHTML = al.filter(a => !a.viagem_id && !a.regra.startsWith('CONFLITO') && a.regra !== 'CANCELAMENTO_COM_MOVIMENTO').map(a => `<div class="item ${a.severidade}"><b>${esc(a.regra)}</b> · ${esc(a.severidade)} · <small>${esc(a.status)}</small><br>${esc(a.mensagem)}<br><small>${fmt(a.aberto_em)}${a.reconhecido_por?' · ACK '+esc(a.reconhecido_por):''}</small>
     <div class="acoes">${a.status==='ABERTO'?`<button data-ack="${a.id}">Reconhecer</button>`:''}<button data-res="${a.id}">Resolver</button></div></div>`).join('') || '<small>Sem alertas abertos</small>';
   $('conflitos').innerHTML = cf.map(c => `<div class="item CRITICO"><b>${esc(c.tipo)}</b><br>${esc(c.descricao)}<br><small>${esc(c.chave_cte)}</small>
     <div class="acoes">${c.tipo==='CTE_SEM_VEICULO'?`<button data-vinc="${c.id}">Informar placa</button>`:''}
@@ -144,6 +148,36 @@ document.addEventListener('click', e => {
   if (d.desc) conf(d.desc, 'DESCARTAR', 'Motivo do descarte:');
 });
 
+
+// ------------------------------------------------------------------ Fase 4: incidentes, emergência, parâmetros legais, plantão
+const ESC = n => n ? `<span class="esc">escalado ▸ ${n}</span>` : '';
+let somOn = false, ctxAudio, bip;
+function painelExtra(res, al, inc, pl) {
+  $('faixaleg').style.display = res.parametros_legais_nao_validados.length ? 'block' : 'none';
+  $('faixaleg').textContent = '⚠ Parâmetro legal NÃO validado pelo jurídico/RH: ' + res.parametros_legais_nao_validados.join(', ');
+  const emg = al.filter(a => a.regra === 'EMERGENCIA' && a.status !== 'RESOLVIDO');
+  const abertas = emg.filter(a => a.status === 'ABERTO');
+  $('emerg').style.display = emg.length ? 'block' : 'none';
+  $('emerg').innerHTML = emg.map(a => { const c = a.contexto || {}; const seg = Math.floor((Date.now() - new Date(a.aberto_em)) / 1000);
+    return `🚨 ${esc(a.mensagem)} · há ${Math.floor(seg/60)}:${String(seg%60).padStart(2,'0')} · ONU ${esc(c.numero_onu||'?')} classe ${esc(c.classe_risco||'?')} · ${esc(c.produto||'')} · ${(c.contatos||[]).map(x=>esc(x.nome)+' '+esc(x.telefone)).join(' · ')}
+      ${a.status==='ABERTO'?`<button data-ack="${a.id}">RECONHECER</button>`:'<small>(reconhecida por '+esc(a.reconhecido_por)+')</small>'}`; }).join('<br>');
+  clearInterval(bip);
+  if (somOn && abertas.length) bip = setInterval(() => { const o = ctxAudio.createOscillator(); o.frequency.value = 880; o.connect(ctxAudio.destination); o.start(); o.stop(ctxAudio.currentTime + 0.35); }, 900);  // som contínuo até o ACK
+  $('incidentes').innerHTML = inc.map(i => `<div class="item ${i.severidade_max}"><b>${i.tipo==='EMERGENCIA'?'🚨 ':''}${i.viagem?'#'+i.viagem.numero+' '+esc(i.viagem.placa):'sistema'}</b> · ${esc(i.severidade_max)} · <small>${esc(i.status)}${i.responsavel?' · '+esc(i.responsavel):''}</small> ${ESC(i.nivel_escalonamento ? (['','SUPERVISOR','GESTOR'][i.nivel_escalonamento]||i.nivel_escalonamento) : 0)}
+      <br>${i.alertas.map(a=>`<small>• ${esc(a.regra)} (${esc(a.status)})</small>`).join('<br>')}
+      <div class="acoes">${i.status==='ABERTO'?`<button data-iack="${i.id}">Reconhecer incidente</button>`:''}<button data-ires="${i.id}">Resolver</button></div></div>`).join('') || '<small>Nenhum incidente aberto</small>';
+  const b = $('plantao'); b.textContent = pl.aberto ? `Fechar plantão (${pl.plantonista})` : 'Abrir plantão'; b.dataset.pl = pl.aberto ? pl.id : '';
+}
+$('som').onclick = () => { ctxAudio = ctxAudio || new (window.AudioContext || window.webkitAudioContext)(); somOn = !somOn; $('som').textContent = somOn ? '🔔 som ligado' : '🔔 som'; };
+document.addEventListener('click', e => {
+  const d = e.target.dataset || {};
+  if (d.iack) acao(() => api(`/incidentes/${d.iack}/reconhecer`, {method:'POST'}));
+  if (d.ires) { const m = prompt('Como foi resolvido?'); if (m && m.trim()) acao(() => api(`/incidentes/${d.ires}/resolver`, {method:'POST', body:JSON.stringify({motivo:m})})); }
+  if (e.target.id === 'plantao') acao(() => d.pl ? api(`/plantoes/${d.pl}/fechar`, {method:'POST'}) : api('/plantoes/abrir', {method:'POST'}));
+  if (d.emerg) { const desc = prompt('Descreva a emergência:'); if (desc) acao(() => api('/emergencias', {method:'POST', body:JSON.stringify({viagem_id:d.emerg, descricao:desc})})); }
+});
+setInterval(() => { if ($('emerg').style.display === 'block') carregar().catch(()=>{}); }, 5000);  // cronômetro da emergência
+
 // ------------------------------------------------------------------ detalhe da viagem (mapa offline, cascata, linha do tempo)
 const COR_SEG = {PATIO_ORIGEM:'#e67e22',DIRECAO:'#2ecc71',ORCADO:'#5dade2',EXTRAORDINARIO:'#9b59b6',NAO_JUSTIFICADO:'#ff5c5c',PENDENTE:'#f1c40f',FILA_DESTINO:'#e91e63',DESCARGA:'#95a5a6'};
 const NOME_SEG = {PATIO_ORIGEM:'Pátio de origem após o CT-e',DIRECAO:'Direção',ORCADO:'Pausas/descansos orçados',EXTRAORDINARIO:'Extraordinário justificado',NAO_JUSTIFICADO:'Não justificado',PENDENTE:'Pendente de classificação',FILA_DESTINO:'Fila no destino',DESCARGA:'Descarga / permanência'};
@@ -166,6 +200,9 @@ async function abrirDetalhe(id) {
   $('detbox').innerHTML = `<section><button class="x" id="fechar">Fechar ✕</button><h2>#${v.numero} · ${esc(v.placa)} · ${esc(v.motorista)} · ${esc(v.fase)}</h2>
       <div style="color:var(--mut);margin-bottom:6px">${esc(v.rota)} ${v.reboques.length?'· reboques '+esc(v.reboques.join(', ')):''} · ${v.entregas.map(e=>esc(e.nome)+' ('+esc(e.status)+')').join(' → ')}</div>
       <div id="mapa"></div><small>Mapa 100% local (sem internet): corredor, locais cadastrados e trilha GPS${base.pmtiles?'; PMTiles instalado':'; sem PMTiles instalado — veja tools/gerar_pmtiles.md'}.</small>
+      <h2 style="margin-top:10px">Conformidade pré-viagem</h2>${(v.conformidade||[]).map(i=>`<span class="chip ${i.status}" title="${esc(i.referencia)}">${esc(i.item)} ${esc(i.referencia)}: ${i.status==='SEM_DADO'?'sem dado':i.status.replace('_',' ').toLowerCase()}${i.validade?' ('+esc(i.validade)+')':''}</span>`).join('')||'<small>sem itens</small>'}
+      <h2 style="margin-top:10px">Relógio de jornada <small>(indicador operacional — não é prova legal; a prova é o tacógrafo)</small></h2>${jornadaHtml(v)}
+      ${escreve?`<div class="acoes"><button data-emerg="${v.id}" style="background:#b00020">🚨 Registrar emergência</button></div>`:''}
       <h2 style="margin-top:12px">Onde o tempo foi gasto — ${hm(cas.total_h)}${cas.incompleta?' (até agora)':''}</h2>
       <div class="seg">${barra}</div><div class="leg">${leg}</div>
       <small>Cobertura de classificação das paradas em trânsito: <b>${cas.cobertura_pct}%</b>${extra?' · Extraordinário: '+extra:''}</small></section>
@@ -173,6 +210,12 @@ async function abrirDetalhe(id) {
       <h2 style="margin-top:12px">Linha do tempo</h2><div class="tl">${tl.slice().reverse().map(x=>`<div><small>${fmt(x.em)}</small> <b>${esc(x.eixo)}</b> ${esc(x.texto)}</div>`).join('')}</div></section>`;
   $('fechar').onclick = () => { $('det').classList.remove('on'); if (mapa) { mapa.remove(); mapa = null; } detId = null; };
   desenharMapa(v, pos.pontos);
+}
+function jornadaHtml(v) {
+  const j = v.calculo.jornada || {}; if (!j.trabalho_min && j.trabalho_min !== 0) return '<small>sem dados de GPS</small>';
+  const h = m => `${Math.floor(m/60)} h ${String(Math.round(m%60)).padStart(2,'0')}`;
+  return `<small>Direção contínua <b>${h(j.direcao_continua_min)}</b> (limite 5 h 30) · trabalho na jornada <b>${h(j.trabalho_min)}</b> (limite 10 h) · descansos de 11 h feitos: <b>${j.descansos_realizados}</b>${j.jornada_inicial_incerta?' · <b>jornada inicial incerta</b> (estimativa conservadora)':''}
+    ${j.descansos_previstos!=null?` · descansos previstos até o destino: <b>${j.descansos_previstos}</b>`:''}${v.calculo.degrau_previsto?' · <span class="deg">degrau de 11 h</span>':''} · velocidades P50/P20: ${j.vel_p50_kmh||'—'}/${j.vel_p20_kmh||'—'} km/h</small>`;
 }
 function desenharMapa(v, pontos) {
   if (mapa) mapa.remove();

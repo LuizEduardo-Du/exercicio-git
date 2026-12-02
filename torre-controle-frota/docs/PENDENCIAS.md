@@ -18,3 +18,11 @@
 - Coordenadas reais de bases, clientes, postos fiscais e pontos de parada autorizados, e o **corredor oficial** de cada rota
   (os dados atuais são FICTÍCIOS e aproximados: a linha reta entre cidades dá ~813 km, não os ~920 km rodoviários).
 - Valores reais de raio de geocerca por local e do tempo típico de descarga (hoje 500 m e "tudo no cliente = descarga").
+
+## Fase 4 (motor de prazo) — para destravar o gate
+- **Parâmetros legais** (`GET /api/v1/admin/parametros`): jurídico/RH precisa validar cada linha (`POST .../validar`). Confirmar também se a
+  convenção coletiva permite até 4 h extras e se o fracionamento da pausa de 30 min segue válido.
+- **Metas do backtest** (`docs/BACKTEST.md`): as de hoje são propostas minhas; defina antecedência mínima do aviso, precisão e ruído aceitáveis.
+- **Viagens históricas reais anonimizadas** (com posições) para `data/backtest/` — o conjunto atual é sintético.
+- **Lista final de conformidade pré-viagem** (SSMA) e contatos reais do plano de emergência (`CONTATOS_EMERGENCIA` em `parametro`).
+- Quem recebe o escalonamento (nomes/telefones/e-mails) e por qual canal (Fase 6).

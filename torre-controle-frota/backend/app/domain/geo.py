@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from functools import cached_property
 
 R_TERRA_M = 6_371_008.8
 
@@ -19,7 +20,7 @@ class Corredor:
     """Linha da rota. `progresso_km` projeta um ponto na linha (≈ ST_LineLocatePoint)."""
     pontos: tuple[tuple[float, float], ...]  # (lat, lon)
 
-    @property
+    @cached_property
     def _acum(self) -> list[float]:
         acum = [0.0]
         for a, b in zip(self.pontos, self.pontos[1:]):

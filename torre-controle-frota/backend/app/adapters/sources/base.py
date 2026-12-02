@@ -21,6 +21,9 @@ class CteRegistro:
     contingencia: bool = False
     entregas_extra: tuple[str, ...] = ()  # nomes de locais (clientes) de entregas intermediárias
     reboques: tuple[str, ...] = ()        # placas dos reboques (bitrem etc.)
+    produto: str | None = None
+    numero_onu: str | None = None
+    classe_risco: str | None = None
 
 
 class SourceAdapter(Protocol):

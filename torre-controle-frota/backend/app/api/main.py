@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -17,6 +18,7 @@ from ..domain.cascata import calcular_cascata
 from ..domain.modelos import Fase, TransicaoInvalida
 from ..domain.prazo import cor_painel
 from ..infra.db import criar_pool
+from ..services import motor
 from ..services.torre import Torre, VersaoConflitante
 from ..services.uow import escrita, leitura
 from . import seguranca as seg
@@ -46,6 +48,35 @@ class ResolverConflito(BaseModel):
 
 class Motivo(BaseModel):
     motivo: str
+    resultado: str | None = None
+
+
+class Adiar(BaseModel):
+    motivo: str
+    ate: datetime
+
+
+class Tratativa(BaseModel):
+    acao: str
+    resultado: str | None = None
+    descricao: str | None = None
+
+
+class NovaEmergencia(BaseModel):
+    viagem_id: str
+    descricao: str | None = None
+    numero_onu: str | None = None
+    classe_risco: str | None = None
+
+
+class NovoParametro(BaseModel):
+    chave: str
+    valor: Any
+    fundamento: str | None = None
+
+
+class Validacao(BaseModel):
+    validado_por: str = Field(min_length=3)
 
 
 class ClassificarParada(BaseModel):
@@ -86,7 +117,23 @@ def viagem_json(t: Torre, v, detalhe: bool = False) -> dict:
     return jsonable_encoder(d)
 
 
-def create_app(cfg: Settings | None = None, pool=None) -> FastAPI:
+def avaliar_motor_parado(app: FastAPI) -> None:
+    """MOTOR_PARADO é avaliado pela API: um worker morto não consegue avisar que morreu (§10.7)."""
+    with escrita(app.state.pool, None) as (t, p):
+        t.avaliar_motor(p.estado_motor()["idade_s"], app.state.cfg.ciclo_s)
+
+
+async def monitor_motor(app: FastAPI) -> None:
+    from fastapi.concurrency import run_in_threadpool
+    while True:
+        await asyncio.sleep(max(5.0, app.state.cfg.ciclo_s / 2))
+        try:
+            await run_in_threadpool(avaliar_motor_parado, app)
+        except Exception:
+            pass  # o monitor nunca derruba a API
+
+
+def create_app(cfg: Settings | None = None, pool=None, monitor: bool = True) -> FastAPI:
     cfg = cfg or settings()
 
     @asynccontextmanager
@@ -94,8 +141,11 @@ def create_app(cfg: Settings | None = None, pool=None) -> FastAPI:
         app.state.pool = pool or criar_pool(cfg.db_dsn)
         app.state.notificador = Notificador(cfg.db_dsn)
         tarefa = asyncio.create_task(app.state.notificador.rodar())
+        mon = asyncio.create_task(monitor_motor(app)) if monitor else None
         yield
         tarefa.cancel()
+        if mon:
+            mon.cancel()
         if pool is None:
             app.state.pool.close()
 
@@ -144,6 +194,10 @@ def create_app(cfg: Settings | None = None, pool=None) -> FastAPI:
     def _resumo(t: Torre, p) -> dict:
         r = t.resumo()
         r["motor"], r["fonte"], r["rastreador"] = p.estado_motor(), p.estado_fonte("ttl"), p.estado_fonte("rastreador")
+        r["parametros_legais_nao_validados"] = p.parametros_legais_nao_validados()  # selo exigido pelo gate da Fase 4
+        r["incidentes_abertos"] = sum(i.status != "RESOLVIDO" for i in t.incidentes.incidentes.values())
+        r["emergencias_abertas"] = sum(a.regra == "EMERGENCIA" and a.status != "RESOLVIDO" for a in t.alertas.alertas.values())
+        r["plantao_aberto"] = t.plantao_aberto
         return r
 
     @app.get("/api/v1/health")
@@ -350,8 +404,12 @@ def create_app(cfg: Settings | None = None, pool=None) -> FastAPI:
             if regra:
                 itens = [a for a in itens if a.regra == regra]
             ordem = {"CRITICO": 0, "ATENCAO": 1, "INFO": 2}
-            itens.sort(key=lambda a: (ordem[a.severidade.value], a.aberto_em))
-            return jsonable_encoder(itens)
+            itens.sort(key=lambda a: (a.regra != "EMERGENCIA", ordem[a.severidade.value], a.aberto_em))  # emergência fura a fila
+            out = jsonable_encoder(itens)
+            for d in out:
+                cad = t.cadeias.get(d["regra"], motor.CADEIA_PADRAO)
+                d["escalado_para"] = cad[d["nivel_escalonamento"] - 1] if d["nivel_escalonamento"] else None
+            return out
 
     @app.post("/api/v1/alertas/{aid}/reconhecer")
     def reconhecer(aid: str, req: Request, u: Usuario = exigir("PLANTONISTA")):
@@ -369,10 +427,169 @@ def create_app(cfg: Settings | None = None, pool=None) -> FastAPI:
                 raise HTTPException(404, "alerta não encontrado")
             try:
                 a = t.alertas.resolver(aid, b.motivo, u.login, t.clock())
+                if b.resultado:
+                    t.alertas.tratativa(aid, u.login, "RESOLUCAO", b.resultado, b.motivo, t.clock())
             except ValueError as e:
                 raise HTTPException(422, str(e))
             p.auditar(u.id, "ALERTA_RESOLVIDO", "alerta", aid, None, {"motivo": b.motivo}, ip(req) or None)
             return jsonable_encoder(a)
+
+    @app.post("/api/v1/alertas/{aid}/adiar")
+    def adiar_alerta(aid: str, b: Adiar, req: Request, u: Usuario = exigir("PLANTONISTA")):
+        with escrita(app.state.pool, None) as (t, p):
+            if aid not in t.alertas.alertas:
+                raise HTTPException(404, "alerta não encontrado")
+            try:
+                a = t.alertas.adiar(aid, b.motivo, b.ate, u.login, t.clock(), t.params.adiamento_max_h)
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+            p.auditar(u.id, "ALERTA_ADIADO", "alerta", aid, None, {"ate": b.ate.isoformat(), "motivo": b.motivo}, ip(req) or None)
+            return jsonable_encoder(a)
+
+    @app.post("/api/v1/alertas/{aid}/tratativas")
+    def tratativa(aid: str, b: Tratativa, req: Request, u: Usuario = exigir("PLANTONISTA")):
+        with escrita(app.state.pool, None) as (t, p):
+            if aid not in t.alertas.alertas:
+                raise HTTPException(404, "alerta não encontrado")
+            try:
+                a = t.alertas.tratativa(aid, u.login, b.acao, b.resultado, b.descricao, t.clock())
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+            p.auditar(u.id, "ALERTA_TRATATIVA", "alerta", aid, None, b.model_dump(), ip(req) or None)
+            return jsonable_encoder(a)
+
+    # ------------------------------------------------------------------ incidentes (RF-21)
+    @app.get("/api/v1/incidentes")
+    def incidentes(status: str | None = None, tipo: str | None = None, _: Usuario = exigir("VISUALIZADOR")):
+        with leitura(app.state.pool) as (t, _p):
+            out = []
+            for i in t.incidentes.incidentes.values():
+                if (status and i.status != status) or (not status and i.status == "RESOLVIDO") or (tipo and i.tipo != tipo):
+                    continue
+                als = [a for a in t.alertas.alertas.values() if a.incidente_id == i.id and a.status != "RESOLVIDO"]
+                v = t.repo.viagens.get(i.viagem_id or "")
+                d = jsonable_encoder(i)
+                d["viagem"] = {"numero": v.numero, "placa": v.placa, "motorista": v.motorista} if v else None
+                d["alertas"] = [{"id": a.id, "regra": a.regra, "severidade": a.severidade.value, "status": a.status,
+                                 "mensagem": a.mensagem, "nivel_escalonamento": a.nivel_escalonamento} for a in als]
+                d["nivel_escalonamento"] = max((a.nivel_escalonamento for a in als), default=0)
+                out.append(d)
+            ordem = {"EMERGENCIA": 0, "OPERACIONAL": 1, "SISTEMA": 2}
+            sev = {"CRITICO": 0, "ATENCAO": 1, "INFO": 2}
+            return sorted(out, key=lambda d: (ordem[d["tipo"]], sev[d["severidade_max"]], d["aberto_em"]))
+
+    @app.post("/api/v1/incidentes/{iid}/reconhecer")
+    def reconhecer_incidente(iid: str, req: Request, u: Usuario = exigir("PLANTONISTA")):
+        with escrita(app.state.pool, None) as (t, p):
+            if iid not in t.incidentes.incidentes:
+                raise HTTPException(404, "incidente não encontrado")
+            t.reconhecer_incidente(iid, u.login)
+            p.auditar(u.id, "INCIDENTE_ACK", "incidente", iid, None, None, ip(req) or None)
+        return {"ok": True}
+
+    @app.post("/api/v1/incidentes/{iid}/resolver")
+    def resolver_incidente(iid: str, b: Motivo, req: Request, u: Usuario = exigir("PLANTONISTA")):
+        with escrita(app.state.pool, None) as (t, p):
+            if iid not in t.incidentes.incidentes:
+                raise HTTPException(404, "incidente não encontrado")
+            try:
+                t.resolver_incidente(iid, b.motivo, u.login)
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+            p.auditar(u.id, "INCIDENTE_RESOLVIDO", "incidente", iid, None, {"motivo": b.motivo}, ip(req) or None)
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ emergência (RF-23)
+    @app.post("/api/v1/emergencias", status_code=201)
+    def emergencia(b: NovaEmergencia, req: Request, u: Usuario = exigir("PLANTONISTA")):
+        with escrita(app.state.pool, None) as (t, p):
+            if b.viagem_id not in t.repo.viagens:
+                raise HTTPException(404, "viagem não encontrada")
+            a = motor.abrir_emergencia(t, b.viagem_id, "MANUAL", u.login, b.descricao, b.numero_onu, b.classe_risco)
+            motor.escalonar(t, t.clock())
+            t.incidentes.sincronizar(t.alertas.alertas, t.clock())
+            p.auditar(u.id, "EMERGENCIA_REGISTRADA", "viagem", b.viagem_id, None, b.model_dump(), ip(req) or None)
+            return jsonable_encoder(a)
+
+    # ------------------------------------------------------------------ plantão (mínimo; passagem/aceite/carteira = Fase 5)
+    @app.get("/api/v1/plantoes/atual")
+    def plantao_atual(_: Usuario = exigir("VISUALIZADOR")):
+        with app.state.pool.connection() as c:
+            r = c.execute("SELECT p.id, u.login, p.inicio_em FROM plantao p JOIN usuario u ON u.id = p.plantonista_id "
+                          "WHERE p.fim_em IS NULL ORDER BY p.inicio_em DESC LIMIT 1").fetchone()
+        return jsonable_encoder({"aberto": bool(r), "id": r and r[0], "plantonista": r and r[1], "inicio_em": r and r[2]})
+
+    @app.post("/api/v1/plantoes/abrir", status_code=201)
+    def abrir_plantao(req: Request, u: Usuario = exigir("PLANTONISTA")):
+        with app.state.pool.connection() as c:
+            if c.execute("SELECT 1 FROM plantao WHERE fim_em IS NULL").fetchone():
+                raise HTTPException(409, "já existe um plantão aberto")
+            pid = c.execute("INSERT INTO plantao (plantonista_id, inicio_em) VALUES (%s, now()) RETURNING id", (u.id,)).fetchone()[0]
+            c.execute("INSERT INTO auditoria (usuario_id, acao, entidade, entidade_id, ip, hash) VALUES (%s,'PLANTAO_ABERTO','plantao',%s,%s,'')",
+                      (u.id, str(pid), ip(req) or None))
+        return {"id": str(pid)}
+
+    @app.post("/api/v1/plantoes/{pid}/fechar")
+    def fechar_plantao(pid: str, req: Request, u: Usuario = exigir("PLANTONISTA")):
+        with app.state.pool.connection() as c:
+            r = c.execute("UPDATE plantao SET fim_em = now() WHERE id = %s AND fim_em IS NULL RETURNING id", (pid,)).fetchone()
+            if r is None:
+                raise HTTPException(404, "plantão aberto não encontrado")
+            c.execute("INSERT INTO auditoria (usuario_id, acao, entidade, entidade_id, ip, hash) VALUES (%s,'PLANTAO_FECHADO','plantao',%s,%s,'')",
+                      (u.id, pid, ip(req) or None))
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ parâmetros versionados e validação jurídica
+    @app.get("/api/v1/admin/parametros")
+    def listar_parametros(_: Usuario = exigir("GESTOR")):
+        with app.state.pool.connection() as c:
+            rows = c.execute("SELECT chave, valor, unidade, fundamento, requer_validacao_juridica, validado_por, validado_em, vigente_desde "
+                             "FROM parametro WHERE vigente_ate IS NULL ORDER BY requer_validacao_juridica DESC, chave").fetchall()
+        return jsonable_encoder([dict(zip(("chave", "valor", "unidade", "fundamento", "requer_validacao_juridica", "validado_por",
+                                           "validado_em", "vigente_desde"), r)) for r in rows])
+
+    @app.post("/api/v1/admin/parametros", status_code=201)
+    def novo_parametro(b: NovoParametro, req: Request, u: Usuario = exigir("ADMIN")):
+        """Novo valor = nova vigência; nunca sobrescreve. Parâmetro legal alterado volta a exigir validação."""
+        with app.state.pool.connection() as c:
+            atual = c.execute("SELECT valor, unidade, fundamento, requer_validacao_juridica FROM parametro WHERE chave=%s AND vigente_ate IS NULL",
+                              (b.chave,)).fetchone()
+            if atual is None:
+                raise HTTPException(404, "parâmetro inexistente (não se inventam chaves)")
+            if isinstance(atual[0], (int, float)) and not isinstance(atual[0], bool) and (not isinstance(b.valor, (int, float)) or isinstance(b.valor, bool)):
+                raise HTTPException(422, "o valor deve ser numérico")
+            c.execute("UPDATE parametro SET vigente_ate = now() WHERE chave=%s AND vigente_ate IS NULL", (b.chave,))
+            c.execute("INSERT INTO parametro (chave, valor, unidade, fundamento, requer_validacao_juridica, alterado_por, vigente_desde) "
+                      "VALUES (%s,%s,%s,%s,%s,%s, now())", (b.chave, Jsonb(b.valor), atual[1], b.fundamento or atual[2], atual[3], u.id))
+            c.execute("INSERT INTO auditoria (usuario_id, acao, entidade, entidade_id, antes, depois, ip, hash) VALUES (%s,'PARAMETRO_ALTERADO','parametro',%s,%s,%s,%s,'')",
+                      (u.id, b.chave, Jsonb({"valor": atual[0]}), Jsonb({"valor": b.valor}), ip(req) or None))
+        return {"ok": True}
+
+    @app.post("/api/v1/admin/parametros/{chave}/validar")
+    def validar_parametro(chave: str, b: Validacao, req: Request, u: Usuario = exigir("GESTOR")):
+        with app.state.pool.connection() as c:
+            r = c.execute("UPDATE parametro SET validado_por=%s, validado_em=current_date WHERE chave=%s AND vigente_ate IS NULL "
+                          "AND requer_validacao_juridica RETURNING chave", (b.validado_por, chave)).fetchone()
+            if r is None:
+                raise HTTPException(404, "parâmetro legal vigente não encontrado")
+            c.execute("INSERT INTO auditoria (usuario_id, acao, entidade, entidade_id, depois, ip, hash) VALUES (%s,'PARAMETRO_VALIDADO','parametro',%s,%s,%s,'')",
+                      (u.id, chave, Jsonb({"validado_por": b.validado_por}), ip(req) or None))
+        return {"ok": True}
+
+    @app.post("/api/v1/admin/backtest")
+    def backtest(req: Request, passo_min: int = 30, u: Usuario = exigir("GESTOR")):
+        """RF-25: roda o motor sobre `data/backtest/` com relógio simulado. Determinístico."""
+        from ..backtest import dataset
+        from ..backtest.engine import METAS, rodar_backtest
+        if not dataset.CAMINHO_PADRAO.exists():
+            raise HTTPException(404, "data/backtest/viagens.json.gz não existe (python tools/backtest.py --gerar)")
+        m = rodar_backtest(dataset.carregar(), max(5, min(passo_min, 120)))
+        m.pop("por_viagem", None)
+        m["metas_propostas"] = METAS
+        with app.state.pool.connection() as c:
+            c.execute("INSERT INTO auditoria (usuario_id, acao, entidade, ip, hash) VALUES (%s,'BACKTEST_EXECUTADO','backtest',%s,'')",
+                      (u.id, ip(req) or None))
+        return m
 
     # ------------------------------------------------------------------ SSE
     @app.get("/api/v1/stream/eventos")

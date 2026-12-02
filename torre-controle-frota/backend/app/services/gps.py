@@ -84,8 +84,13 @@ def processar_viagem(t, v: Viagem, posicoes: list[Posicao], macros: list[Macro],
     v.paradas, removidos = reconciliar(v.paradas, detectadas, desde)
     t.repo.paradas_removidas.extend(removidos)
     ordenadas = sorted(v.paradas, key=lambda x: x.inicio_em)
+    from dataclasses import replace
+
+    from ..domain.jornada import calcular_jornada
     for i, par in enumerate(ordenadas):
-        classificar_automatica(par, list(t.locais), p, agora, movimento_antes(par, ordenadas[:i], v.saida_origem_em))
+        antes_v = replace(v, paradas=ordenadas[:i])  # estado da jornada no instante em que esta parada começou
+        trab = calcular_jornada(antes_v, par.inicio_em, p).trabalho_min
+        classificar_automatica(par, list(t.locais), p, agora, movimento_antes(par, ordenadas[:i], v.saida_origem_em), trab)
     aplicar_orcamento_descanso(ordenadas, p)
     for par in ordenadas:
         if par.id not in antes:
@@ -110,11 +115,26 @@ def processar_viagem(t, v: Viagem, posicoes: list[Posicao], macros: list[Macro],
         v.movimento = novo
     v.calculo.dados_defasados = defasado
 
-    # ---- progresso no corredor ----
+    # ---- progresso no corredor, desvio de rota e velocidade média própria ----
     if rota.corredor and v.ultima_lat is not None:
         c = Corredor(rota.corredor)
         km, _ = c.progresso_km(v.ultima_lat, v.ultima_lon)
         v.km_percorridos, v.km_restantes = round(km, 1), round(max(0.0, c.comprimento_km - km), 1)
+        n = 0
+        for x in reversed(pos[-60:]):
+            if c.progresso_km(x.lat, x.lon)[1] > p.corredor_buffer_km:
+                n += 1
+            else:
+                break
+        v.desvio_consecutivo = n
+    recentes = [x.vel for x in pos if x.t >= agora - timedelta(hours=p.janela_velocidade_h) and x.vel >= 10]
+    v.vel_media_kmh = round(sum(recentes) / len(recentes), 1) if len(recentes) >= p.amostra_velocidade_min else None
+    # ---- botão de pânico (macro do rastreador) ----
+    corte = v.emergencia_macro_em or (v.inicio_em - timedelta(hours=p.janela_pre_cte_h))
+    pan = [m.t for m in macros if m.codigo == "PANICO" and m.t > corte]
+    if pan:
+        v.emergencia_macro_em = max(pan)
+        t.panico_pendente.append(v.id)
     casc = calcular_cascata(v, agora)
     v.calculo.cascata = {k: round(x, 4) for k, x in casc.segmentos.items()}
 

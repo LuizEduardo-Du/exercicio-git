@@ -31,10 +31,10 @@ def test_postgis_e_migracoes(banco):
 
 def test_ciclo_persiste_viagens_conflitos_alertas(pool, fonte):
     executar_ciclo(pool, fonte)
-    assert conta(pool, "SELECT count(*) FROM viagem") == 8
+    assert conta(pool, "SELECT count(*) FROM viagem") == 10
     assert conta(pool, "SELECT count(*) FROM conflito WHERE status='ABERTO'") == 4
     assert conta(pool, "SELECT count(*) FROM alerta WHERE regra='PRAZO_ESTOURADO'") == 1
-    assert conta(pool, "SELECT count(*) FROM documento_viagem") == 14      # os 2 CT-e futuros da demo ainda não existem na fonte
+    assert conta(pool, "SELECT count(*) FROM documento_viagem") == 16      # os 2 CT-e futuros da demo ainda não existem na fonte
     assert conta(pool, "SELECT (parametros_snapshot->>'sla_horas')::numeric FROM viagem LIMIT 1") == 48
     assert conta(pool, "SELECT count(*) FROM documento_viagem WHERE viagem_id IS NULL AND situacao='AUTORIZADO'") >= 4
 
@@ -52,7 +52,7 @@ def test_recarga_reproduz_o_estado(pool, fonte):
     executar_ciclo(pool, fonte)
     with leitura(pool) as (t, _):
         vs = {v.numero: v for v in t.repo.viagens.values()}
-    assert len(vs) == 8 and vs[1].calculo.situacao.value == "ATRASADA"
+    assert len(vs) == 10 and vs[1].calculo.situacao.value == "ATRASADA"
     assert all(v.cte_chaves for v in vs.values())
     assert vs[1].snapshot.sla_horas == 48 and len(vs[1].eventos) >= 1
 
@@ -115,7 +115,7 @@ def test_fonte_fora_do_ar_degrada_sem_cair(pool, fonte, cliente):
     executar_ciclo(pool, Quebrada())
     h = cliente.get("/api/v1/health").json()
     assert h["status"] == "degradado" and "TTL fora do ar" in h["fonte"]["erro"] and h["motor_ok"] is True
-    assert conta(pool, "SELECT count(*) FROM viagem") == 8                    # dados preservados
+    assert conta(pool, "SELECT count(*) FROM viagem") == 10                    # dados preservados
     executar_ciclo(pool, fonte)
     assert cliente.get("/api/v1/health").json()["status"] == "ok"
 

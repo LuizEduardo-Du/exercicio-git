@@ -24,10 +24,10 @@ class TtlFicticio:
             r.append(CteRegistro(chave=f"CTE-{chave}", tipo=tipo, autorizado_em=aut,
                                  emissao_em=(aut or b) - timedelta(minutes=3), **kw))
 
-        c("0001", ha_h=70, placa="ABC1A23", motorista="Motorista 01")      # atrasada
+        c("0001", ha_h=70, placa="ABC1A23", motorista="Motorista 01", produto="Etanol", numero_onu="1170", classe_risco="3")
         c("0002", ha_h=40, placa="DEF2B34", motorista="Motorista 02")      # em risco
         c("0003", ha_h=10, placa="GHI3C45", motorista="Motorista 03")
-        c("0004", ha_h=2, placa="JKL4D56", motorista="Motorista 04")
+        c("0004", ha_h=2, placa="JKL4D56", motorista="Motorista 04", produto="Etanol", numero_onu="1170", classe_risco="3")
         c("0005", ha_h=30)                                                  # sem vínculo
         c("0006", ha_h=5, placa="GHI3C45", motorista="Motorista 03")       # veículo com viagem aberta
         c("0007", "COMPLEMENTAR", ha_h=39, referencia="CTE-0002")          # só vincula
@@ -39,8 +39,10 @@ class TtlFicticio:
         c("0013", "COMPLEMENTAR", ha_h=3, referencia="CTE-9999")           # órfão
         c("0014", ha_h=-0.03, placa="YZA9I01", motorista="Motorista 09")   # chega ~2 min após o início
         c("0015", ha_h=-0.08, placa="BCD0J12", motorista="Motorista 10")   # chega ~5 min após o início
+        c("0017", ha_h=7, placa="HIJ4M56", motorista="Motorista 12", produto="Gasolina", numero_onu="1203", classe_risco="3")
+        c("0018", ha_h=9, placa="LMN5N67", motorista="Motorista 13", produto="Diesel", numero_onu="1202", classe_risco="3")
         c("0016", ha_h=20, placa="EFG1K23", motorista="Motorista 11", reboques=("RBQ1A11", "RBQ2B22"),
-          entregas_extra=("Cliente Barreiras",))                           # bitrem com 2 entregas
+          entregas_extra=("Cliente Barreiras",), produto="Diesel", numero_onu="1202", classe_risco="3")  # bitrem, 2 entregas
         # contingência: emitido há 6 h, sem autorização ainda
         r[11] = CteRegistro(chave="CTE-0012", tipo="NORMAL", origem=CAN, destino=LEM, cliente="Cliente Demo",
                             autorizado_em=None, emissao_em=b - 6 * H, contingencia=True,
