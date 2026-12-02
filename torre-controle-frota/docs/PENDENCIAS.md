@@ -3,6 +3,10 @@
 > Resumo para o supervisor: **sem as respostas 1–3 abaixo não há como ligar o TTL e o rastreador reais**; é isso que separa a demonstração da operação.
 > Respostas e acessos devem ser levados à Fase 0 (`docs/PROMPT_V2_ANALISE_COMPLETA.md` §3 e §19).
 
+> **Nova evidência (foto da Central de Controle):** o sistema atual já tem "Lançar carga" com viagem·lote, placas, motorista e rota, além de Frota, Rotas e
+> centros de custo, Auditoria de Jornada e Violações de Condutores. Isso provavelmente responde parte das perguntas 1 e 2 e muda a Fase 0: o trabalho passa a ser
+> **ler o hospedeiro** (somente leitura) e não montar tudo do zero. Veja `docs/INTEGRACAO_CENTRAL_DE_CONTROLE.md` §5 e §7.
+
 1. [BLOQUEANTE] Como o TTL liga o CT-e à placa e ao motorista? Qual campo guarda data/hora de autorização?
 2. [BLOQUEANTE] A empresa emite e encerra MDF-e nas viagens intraestaduais?
 3. [BLOQUEANTE] Qual o rastreador, frequência das posições, há macros?

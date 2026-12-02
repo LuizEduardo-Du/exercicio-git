@@ -3,11 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Torre de Controle da Frota</title>
-<link rel="stylesheet" href="/static/vendor/maplibre-gl.css">
+<title>Torre de Viagens</title>
+<link rel="stylesheet" href="__BASE__/static/vendor/maplibre-gl.css">
 <style>
-  :root{--bg:#10151c;--card:#1a222d;--tx:#e8edf3;--mut:#8b98a8;--verde:#2ecc71;--amar:#f1c40f;--verm:#ff5c5c;--br:#2a3544}
+  :root{--bg:#0c110f;--card:#131a16;--tx:#eef3ef;--mut:#8fa196;--verde:#2ecc71;--amar:#f1c40f;--verm:#ff5c5c;--br:#25312a;--marca:#1c6b43;--acento:#f26522;--cinza:#1d2822}
+  body.claro{--bg:#f1f4f2;--card:#fff;--tx:#17211b;--mut:#5b6b61;--br:#d5ddd8;--cinza:#e7ede9}
+  .mono,.kpi b{font-family:ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace}
   *{box-sizing:border-box} body{margin:0;font:15px system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+  .pagina{padding:10px 16px 0;border-bottom:3px solid var(--acento)} .pagina small{color:var(--mut)} .pagina h1{font-size:20px;margin:2px 0 8px}
+  body.embed .pagina,body.embed #titulo,body.embed #quem,body.embed #sair{display:none} body.embed header{padding:4px 16px;border:0}
   header{display:flex;gap:16px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--br);flex-wrap:wrap}
   h1{font-size:17px;margin:0} .sp{flex:1}
   .selo{font-size:12px;padding:3px 8px;border-radius:10px;background:#3a2f12;color:var(--amar)}
@@ -48,7 +52,7 @@
 </head>
 <body>
 <div id="login" hidden>
-  <h1>Torre de Controle da Frota</h1>
+  <h1>Torre de Viagens</h1>
   <p><span class="selo">DADOS FICTÍCIOS — Fase 4</span></p>
   <input id="u" placeholder="usuário" autocomplete="username">
   <input id="s" type="password" placeholder="senha" autocomplete="current-password">
@@ -56,10 +60,11 @@
 </div>
 <div id="app" hidden>
   <header>
-    <h1>Torre de Controle da Frota</h1><span class="selo">DADOS FICTÍCIOS</span>
+    <h1 id="titulo">Torre de Viagens</h1><span class="selo">DADOS FICTÍCIOS</span>
     <span class="sp"></span><span id="rt" style="font-size:12px"></span><span id="ref" style="color:var(--mut)"></span>
     <span id="quem" style="color:var(--mut)"></span><button id="som">🔔 som</button><button id="plantao" class="acoes"></button><button id="sair">Sair</button>
   </header>
+  <div class="pagina"><small>Central de Controle / Torre de Viagens</small><h1>Torre de Viagens</h1><small>Prazo, jornada e alertas das viagens em andamento</small></div>
   <div class="faixa" id="faixa"></div>
   <div class="faixa" id="faixaleg" style="background:var(--amar)"></div>
   <div class="faixa" id="emerg" style="background:#b00020;color:#fff;font-size:17px"></div>
@@ -75,9 +80,13 @@
   </main>
   <div id="det"><div id="detbox"></div></div>
 </div>
-<script src="/static/vendor/maplibre-gl.js"></script>
+<script src="__BASE__/static/vendor/maplibre-gl.js"></script>
 <script>
-const TV = new URLSearchParams(location.search).has('tv'); if (TV) document.body.classList.add('tv');
+const BASE = "__BASE__".startsWith("__") ? "" : "__BASE__";   // injetado pelo servidor (ex.: "/torre")
+const QS = new URLSearchParams(location.search); const TV = QS.has('tv'); if (TV) document.body.classList.add('tv');
+if (QS.has('embed')) document.body.classList.add('embed');                 // dentro do layout do sistema hospedeiro (sem cabeçalho próprio)
+if (QS.get('tema') === 'claro') document.body.classList.add('claro');
+window.addEventListener('message', e => { if (e.data && e.data.tipo === 'tema') document.body.classList.toggle('claro', e.data.valor === 'claro'); });  // o hospedeiro troca o tema
 const $ = id => document.getElementById(id);
 const fmt = d => d ? new Date(d).toLocaleString('pt-BR',{timeZone:'America/Bahia',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}) : '—';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -87,7 +96,7 @@ const csrf = () => (document.cookie.split('; ').find(c => c.startsWith('torre_cs
 async function api(path, opt={}) {
   const h = {'Content-Type':'application/json', ...(opt.headers||{})};
   if ((opt.method||'GET') !== 'GET') h['X-CSRF-Token'] = csrf();
-  const r = await fetch('/api/v1'+path, {credentials:'same-origin', ...opt, headers:h});
+  const r = await fetch(BASE+'/api/v1'+path, {credentials:'same-origin', ...opt, headers:h});
   if (r.status === 401) { mostrarLogin(); throw new Error('401'); }
   const j = await r.json().catch(()=>({}));
   if (!r.ok) throw new Error(j.detail || j.title || r.status);
@@ -96,7 +105,7 @@ async function api(path, opt={}) {
 let es, debounce;
 function tempoReal(){
   if (es) es.close();
-  es = new EventSource('/api/v1/stream/eventos');
+  es = new EventSource(BASE+'/api/v1/stream/eventos');
   const marca = ok => { $('rt').textContent = ok ? '● tempo real' : '○ reconectando…'; $('rt').style.color = ok ? 'var(--verde)' : 'var(--amar)'; };
   es.onopen = () => marca(true); es.onerror = () => marca(false);
   for (const t of ['viagem.atualizada','alerta.criado','alerta.atualizado','conflito.criado','conflito.resolvido'])

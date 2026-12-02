@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import logging
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Response
 
 PERFIS = ["VISUALIZADOR", "PLANTONISTA", "SUPERVISOR", "GESTOR", "ADMIN"]
 COOKIE = "torre_sessao"
@@ -112,12 +113,48 @@ def encerrar_sessao(conn, token: str | None) -> None:
         conn.execute("DELETE FROM sessao WHERE token_hash = %s", (_h(token),))
 
 
+PERFIL_HOSPEDEIRO = {"visualizador": "VISUALIZADOR", "consulta": "VISUALIZADOR", "plantonista": "PLANTONISTA",
+                     "supervisor": "SUPERVISOR", "gestor": "GESTOR", "coordenador": "GESTOR", "administrador": "ADMIN", "admin": "ADMIN"}
+
+
+def sso_entrar(conn, req: Request, resp, cfg) -> Usuario | None:
+    """Modo `cabecalho`: o proxy do sistema hospedeiro autentica a pessoa e envia X-Remote-User / X-Remote-Nome / X-Remote-Perfil.
+    Só vale se a conexão vem de um IP de proxy confiável (nunca de XFF). Perfil desconhecido => VISUALIZADOR (menor privilégio)."""
+    login = (req.headers.get("x-remote-user") or "").strip().lower()
+    origem = req.client.host if req.client else ""
+    if not login:
+        return None
+    if origem not in {x.strip() for x in cfg.sso_proxies.split(",")}:
+        logging.getLogger("torre.sso").warning("cabeçalho X-Remote-User recusado: origem %s não está em TORRE_SSO_PROXIES", origem)
+        return None
+    nome = (req.headers.get("x-remote-nome") or login).strip()[:120]
+    perfil = PERFIL_HOSPEDEIRO.get((req.headers.get("x-remote-perfil") or "").strip().lower(), "VISUALIZADOR")
+    chave = "sso:" + login[:60]
+    conn.execute("""INSERT INTO usuario (nome, login, senha_hash, tipo, perfil) VALUES (%s,%s,%s,'PESSOA',%s)
+                    ON CONFLICT (login) DO UPDATE SET nome = EXCLUDED.nome, perfil = EXCLUDED.perfil""",
+                 (nome, chave, _ph.hash(secrets.token_urlsafe(32)), perfil))   # senha aleatória: esse login só entra pelo SSO
+    r = conn.execute("SELECT id, ativo FROM usuario WHERE login=%s", (chave,)).fetchone()
+    if not r[1]:
+        return None
+    u = Usuario(str(r[0]), chave, nome, perfil, "PESSOA")
+    token, csrf = criar_sessao(conn, u, cfg.sessao_horas)
+    u.csrf = csrf
+    caminho = (cfg.base_path or "/") 
+    resp.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=cfg.cookie_seguro, path=caminho, max_age=cfg.sessao_horas * 3600)
+    resp.set_cookie(COOKIE_CSRF, csrf, httponly=False, samesite="strict", secure=cfg.cookie_seguro, path=caminho, max_age=cfg.sessao_horas * 3600)
+    return u
+
+
 def exigir(minimo: str):
     """Dependência FastAPI: autentica, aplica CSRF em métodos de escrita e confere o perfil mínimo."""
-    def dep(req: Request) -> Usuario:
+    def dep(req: Request, resp: Response) -> Usuario:
         app = req.app
         with app.state.pool.connection() as conn:
             u = sessao_do_cookie(conn, req.cookies.get(COOKIE), ip_cliente(req, app.state.cfg.confiar_proxy))
+            if u is None and app.state.cfg.auth_modo == "cabecalho":
+                u = sso_entrar(conn, req, resp, app.state.cfg)
+                if u is not None and req.method not in ("GET", "HEAD", "OPTIONS"):
+                    return u if u.pode(minimo) else _negar(minimo, u)  # 1ª chamada já é escrita: sessão criada, CSRF não se aplica
         if u is None:
             raise HTTPException(401, "login necessário")
         if req.method not in ("GET", "HEAD", "OPTIONS"):
@@ -125,6 +162,10 @@ def exigir(minimo: str):
             if not secrets.compare_digest(enviado, u.csrf):
                 raise HTTPException(403, "token CSRF ausente ou inválido")
         if not u.pode(minimo):
-            raise HTTPException(403, f"requer perfil {minimo} ou superior (conta {u.tipo.lower()}/{u.perfil.lower()})")
+            _negar(minimo, u)
         return u
     return Depends(dep)
+
+
+def _negar(minimo: str, u: Usuario):
+    raise HTTPException(403, f"requer perfil {minimo} ou superior (conta {u.tipo.lower()}/{u.perfil.lower()})")

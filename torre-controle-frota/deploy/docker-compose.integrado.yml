@@ -1,0 +1,14 @@
+# Uso: docker compose -f docker-compose.yml -f docker-compose.integrado.yml up -d --build
+# Modo INTEGRADO: a Torre roda atrás do proxy do sistema hospedeiro (Central de Controle) sob /torre/, com login único por cabeçalho.
+# Sem Caddy próprio (o HTTPS/HTTP é o do hospedeiro). NÃO testado com o hospedeiro real (veja docs/INTEGRACAO_CENTRAL_DE_CONTROLE.md).
+services:
+  proxy:
+    profiles: ["desligado"]          # não sobe o Caddy
+  api:
+    ports: ["127.0.0.1:8000:8000"]   # só a própria máquina alcança; o proxy do hospedeiro encaminha /torre/ para cá
+    environment:
+      TORRE_AUTH_MODO: cabecalho
+      TORRE_BASE_PATH: /torre
+      TORRE_SSO_PROXIES: ${TORRE_SSO_PROXIES:?informe o IP de onde o proxy do hospedeiro chega à API (veja a doc)}
+      TORRE_COOKIE_SEGURO: ${TORRE_COOKIE_SEGURO:-false}   # true só se o hospedeiro for HTTPS
+      TORRE_CONFIAR_PROXY: "false"

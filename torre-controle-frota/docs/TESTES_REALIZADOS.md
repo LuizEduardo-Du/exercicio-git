@@ -2,7 +2,7 @@
 
 Data de referência: 02/12/2026. Ambiente: Ubuntu 24.04, PostgreSQL 16 + PostGIS 3, Python 3.13 (testes) / 3.12 (contêiner), Chromium headless.
 
-## Automatizados — `tools/ci_local.sh` (131 testes, ~1 min)
+## Automatizados — `tools/ci_local.sh` (141 testes, ~1 min)
 - **Lint** (ruff) e **tipos** (`mypy --strict`) no domínio.
 - **Unitários/propriedade** (Hypothesis): geometria; detecção de paradas (ruído, lacunas, fora de ordem); classificação; descanso induzido;
   cascata (a soma dos segmentos é sempre o lead time); jornada; ETA (determinístico, nunca antes da física, monótono); conformidade; alertas (ciclo de vida,

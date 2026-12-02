@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
@@ -172,8 +172,8 @@ def create_app(cfg: Settings | None = None, pool=None, monitor: bool = True) -> 
             token, csrf = seg.criar_sessao(conn, u, dias)
             conn.execute("INSERT INTO auditoria (usuario_id, acao, entidade, entidade_id, ip, hash) VALUES (%s,'LOGIN','usuario',%s,%s,'')",
                          (u.id, u.login, ip(req) or None))
-        resp.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=cfg.cookie_seguro, max_age=int(dias * 3600))
-        resp.set_cookie(COOKIE_CSRF, csrf, httponly=False, samesite="strict", secure=cfg.cookie_seguro, max_age=int(dias * 3600))
+        resp.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=cfg.cookie_seguro, path=cfg.base_path or "/", max_age=int(dias * 3600))
+        resp.set_cookie(COOKIE_CSRF, csrf, httponly=False, samesite="strict", secure=cfg.cookie_seguro, path=cfg.base_path or "/", max_age=int(dias * 3600))
         return {"login": u.login, "papel": u.perfil, "tipo": u.tipo, "csrf": csrf}
 
     @app.post("/api/v1/auth/logout")
@@ -181,8 +181,8 @@ def create_app(cfg: Settings | None = None, pool=None, monitor: bool = True) -> 
         with app.state.pool.connection() as conn:
             seg.encerrar_sessao(conn, req.cookies.get(COOKIE))
             conn.execute("INSERT INTO auditoria (usuario_id, acao, ip, hash) VALUES (%s,'LOGOUT',%s,'')", (u.id, ip(req) or None))
-        resp.delete_cookie(COOKIE)
-        resp.delete_cookie(COOKIE_CSRF)
+        resp.delete_cookie(COOKIE, path=cfg.base_path or "/")
+        resp.delete_cookie(COOKIE_CSRF, path=cfg.base_path or "/")
         return {"ok": True}
 
     @app.get("/api/v1/auth/me")
@@ -658,7 +658,9 @@ def create_app(cfg: Settings | None = None, pool=None, monitor: bool = True) -> 
 
     @app.get("/")
     def raiz():
-        return FileResponse(FRONT / "index.html")
+        """index.html com o prefixo (BASE) injetado: o painel funciona em / ou atrás de /torre/ no sistema hospedeiro."""
+        html = (FRONT / "index.html").read_text(encoding="utf-8").replace("__BASE__", cfg.base_path.rstrip("/"))
+        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
     if FRONT.exists():
         app.mount("/static", StaticFiles(directory=FRONT), name="static")

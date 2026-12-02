@@ -1,0 +1,20 @@
+<!doctype html>
+<!-- EXEMPLO de como a Central de Controle embute a Torre de Viagens (maquete visual, não é código do sistema hospedeiro).
+     O item de menu aponta para /torre/ e o conteúdo vem num <iframe> de mesma origem. -->
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Central de Controle — maquete</title>
+<style>
+ body{margin:0;font:14px system-ui,sans-serif;background:#0c110f;color:#eef3ef;display:grid;grid-template-columns:250px 1fr;height:100vh}
+ nav{background:linear-gradient(#1c6b43,#124a2d);padding:14px 10px;overflow:auto} nav b.logo{display:block;background:#fff;color:#1c6b43;border-radius:6px;padding:10px;text-align:center;letter-spacing:.08em;margin-bottom:14px}
+ nav h4{font-size:11px;letter-spacing:.12em;margin:14px 8px 4px;opacity:.7} nav a{display:block;color:#fff;text-decoration:none;padding:7px 10px;border-radius:6px;font-weight:600}
+ nav a.sub{padding-left:26px;font-weight:400;opacity:.85} nav a.ativo{background:#0003;border-left:3px solid #f26522}
+ main{display:flex;flex-direction:column;min-width:0} .topo{padding:8px 16px;background:#f3ead7;color:#222;display:flex;justify-content:space-between;border-bottom:3px solid #f26522}
+ .topo span{opacity:.7} iframe{flex:1;border:0;width:100%}
+</style></head><body>
+<nav><b class="logo">CENTRAL DE CONTROLE</b>
+ <h4>OPERAÇÃO</h4><a href="#">Gestão da Frota</a><a href="#">Metas Diárias</a><a href="#">Auditoria de Jornada</a><a href="#">Encadeamento de Rota</a><a href="#">Plano de Ação</a>
+ <a href="#">Acompanhamento CT-e e MDF-e</a>
+ <a class="ativo" href="/torre/">Torre de Viagens</a><a class="sub" href="/torre/">Painel de viagens</a><a class="sub" href="/torre/?tv=1">Modo TV (sala)</a>
+ <a href="#">Distribuição</a><h4>QSMA</h4><a href="#">Painel Geral · Violações</a><a href="#">Violações de Condutores</a>
+ <h4>CUSTOS E CONTRATOS</h4><a href="#">Combustível</a><h4>PESSOAS E DOCUMENTOS</h4><a href="#">Gestão de Pessoas</a></nav>
+<main><div class="topo"><span>Central de Controle / <b>Torre de Viagens</b></span><span>Plantonista · <button>Trocar senha</button> <button>Sair</button></span></div>
+ <iframe id="t" src="/torre/?embed=1"></iframe></main></body></html>

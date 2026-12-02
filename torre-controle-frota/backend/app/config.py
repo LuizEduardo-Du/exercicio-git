@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     sessao_horas: int = 12
     sessao_dispositivo_dias: int = 30
     retencao_posicoes_dias: int = 180
+    base_path: str = ""                # ex.: "/torre" quando o proxy do sistema hospedeiro serve a Torre sob esse prefixo
+    auth_modo: str = "local"           # "local" (login próprio) | "cabecalho" (SSO: o proxy do sistema hospedeiro informa o usuário)
+    sso_proxies: str = "127.0.0.1,::1"  # IPs do proxy do hospedeiro autorizados a enviar os cabeçalhos X-Remote-*
     fontes: str = "demo"              # só 'demo' existe: os adapters reais (TTL, rastreador) dependem da Fase 0
 
 
