@@ -5,8 +5,7 @@ import pytest
 from app.domain.alertas import MotorAlertas
 from app.domain.modelos import Fase, Severidade, Situacao, Snapshot, TransicaoInvalida, Viagem
 from app.domain.prazo import eta_so_tempo, quantil, recalcular
-from app.services.demo import ROTA_CAN_LEM
-from tests.conftest import T0
+from tests.conftest import ROTA_CAN_LEM, T0
 
 
 def viagem(inicio):

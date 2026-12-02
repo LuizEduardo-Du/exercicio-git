@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from .modelos import Calculo, Fase, Rota, Situacao, Viagem
+from .modelos import Calculo, Rota, Situacao, Viagem
 
 
 def quantil(valores: list[float], q: float) -> float:

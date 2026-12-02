@@ -7,8 +7,18 @@ from typing import Callable
 from ..adapters.repositories.memoria import RepoMemoria
 from ..adapters.sources.base import CteRegistro, SourceAdapter
 from ..domain.alertas import MotorAlertas
-from ..domain.modelos import (Calculo, Conflito, EventoViagem, Fase, Parametros, Rota, Severidade,
-                              Situacao, Snapshot, Viagem, novo_id)
+from ..domain.modelos import (
+    Conflito,
+    EventoViagem,
+    Fase,
+    Parametros,
+    Rota,
+    Severidade,
+    Situacao,
+    Snapshot,
+    Viagem,
+    novo_id,
+)
 from ..domain.prazo import recalcular
 
 
@@ -29,6 +39,7 @@ class Torre:
         self.ultima_duracao_ms = 0
         self.ultima_leitura_ok_em: datetime | None = None
         self.erro_fonte: str | None = None
+        self.ultima_ingestao: dict | None = None
 
     # ---------------------------------------------------------------- ingestão
     def ingerir(self) -> None:
@@ -37,8 +48,10 @@ class Torre:
             registros = self.fonte.ler(agora)
         except Exception as e:  # fonte fora do ar não derruba o motor
             self.erro_fonte = str(e)
+            self.ultima_ingestao = {"lidos": 0, "erro": str(e)}
             return
         self.erro_fonte, self.ultima_leitura_ok_em = None, agora
+        self.ultima_ingestao = {"lidos": len(registros), "erro": None}
         for r in sorted(registros, key=lambda x: x.autorizado_em or x.emissao_em):
             self._processar(r, agora)
 
@@ -48,6 +61,7 @@ class Torre:
         self.repo.cte_vistos.add(r.chave)
 
     def _processar(self, r: CteRegistro, agora: datetime) -> None:
+        self.repo.registros_vistos[r.chave] = r
         if r.chave in self.repo.cte_vistos:
             self._aplicar_cancelamento(r, agora)
             return
@@ -95,9 +109,8 @@ class Torre:
         inicio = r.autorizado_em or r.emissao_em
         snap = Snapshot(rota.sla_horas, rota.tolerancia_horas, p.margem_risco_h, p.histerese_risco_h,
                         p.ciclos_confirmacao, p.versao_regras, inicio_estimado=r.autorizado_em is None)
-        v = Viagem(novo_id(), self.repo.proximo_numero, rota.id, placa, motorista or "—", [r.chave],
+        v = Viagem(novo_id(), self.repo.novo_numero(), rota.id, placa, motorista or "—", [r.chave],
                    inicio, snap)
-        self.repo.proximo_numero += 1
         v.eventos.append(EventoViagem(agora, "ABERTURA", f"Aberta pelo CT-e {r.chave}"
                                       + (" (início estimado: contingência)" if snap.inicio_estimado else ""), autor))
         self.repo.viagens[v.id] = v

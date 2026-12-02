@@ -1,0 +1,16 @@
+# HTTPS interno (CA local do Caddy). SSE sem buffer. Em Fase 3: servir data/tiles/bahia.pmtiles aqui.
+{
+	auto_https disable_redirects
+}
+{$TORRE_HOST:localhost} {
+	tls internal
+	encode zstd gzip
+	@sse path /api/v1/stream/*
+	reverse_proxy @sse api:8000 {
+		flush_interval -1
+		header_up X-Forwarded-For {remote_host}
+	}
+	reverse_proxy api:8000 {
+		header_up X-Forwarded-For {remote_host}
+	}
+}

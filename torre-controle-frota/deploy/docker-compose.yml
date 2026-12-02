@@ -1,10 +1,56 @@
-# Fase 1: só a API (com o ciclo embutido) e dados FICTÍCIOS. Banco/worker/proxy entram na Fase 2.
+# Fase 2: db (PostGIS) + migrar + api + worker + proxy (Caddy, HTTPS interno). NÃO testado neste ambiente (sem Docker).
+# Uso:  cp .env.exemplo .env  && docker compose up -d --build
+x-app: &app
+  build: { context: .., dockerfile: backend/Dockerfile }
+  environment: &env
+    TORRE_DB_DSN: postgresql://torre_app:${TORRE_APP_PASSWORD}@db:5432/torre
+    TORRE_DB_DSN_ADMIN: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/torre
+    TORRE_CICLO_S: "60"
+    TORRE_COOKIE_SEGURO: "true"
+    TORRE_CONFIAR_PROXY: "true"
+  restart: unless-stopped
+  depends_on:
+    migrar: { condition: service_completed_successfully }
+
 services:
-  torre:
-    build: { context: .., dockerfile: backend/Dockerfile }
-    ports: ["8000:8000"]
-    environment: { TORRE_CICLO_S: "60" }
+  db:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: torre
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina no .env}
+      TORRE_APP_PASSWORD: ${TORRE_APP_PASSWORD:?defina no .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
     restart: unless-stopped
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres -d torre"], interval: 10s, retries: 10 }
+
+  migrar:
+    <<: *app
+    restart: "no"
+    depends_on: { db: { condition: service_healthy } }
+    command: sh -c "python -m app.infra.migrar && ([ \"$$TORRE_DEMO\" != 1 ] || python -m app.infra.seed_demo)"
+    environment: { <<: *env, TORRE_DEMO: "${TORRE_DEMO:-1}" }
+
+  api:
+    <<: *app
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u;u.urlopen('http://localhost:8000/api/v1/health')"]
       interval: 30s
+
+  worker:
+    <<: *app
+    command: python -m app.worker.main
+    healthcheck:   # o healthcheck do worker lê o heartbeat (RF-28)
+      test: ["CMD", "python", "-c", "import os,sys,psycopg;c=psycopg.connect(os.environ['TORRE_DB_DSN']);r=c.execute(\"select count(*) from worker_heartbeat where ciclo='CALCULO' and finalizado_em>now()-interval '4 minutes'\").fetchone();sys.exit(0 if r[0] else 1)"]
+      interval: 60s
+
+  proxy:
+    image: caddy:2
+    ports: ["443:443"]
+    environment: { TORRE_HOST: "${TORRE_HOST:-localhost}" }
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddydata:/data"]
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes: { pgdata: {}, caddydata: {} }

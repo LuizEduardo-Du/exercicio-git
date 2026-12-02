@@ -2,18 +2,20 @@
 
 Veja `RESUMO.md` e `docs/PROMPT_V2_ANALISE_COMPLETA.md`.
 
-## Fase 1 — Torre Mínima (DADOS FICTÍCIOS)
-TTL simulado → abertura automática de viagem → conflitos → prazo contratual, ETA sem GPS e situação do prazo
-→ 4 alertas → painel com polling de 30 s e modo TV.
+## Fase 2 — Fundação (DADOS AINDA FICTÍCIOS)
+PostgreSQL 16 + PostGIS, worker único com trava de líder, heartbeat, outbox + SSE com replay, RBAC (5 perfis),
+CSRF, Argon2id, auditoria encadeada, partições de posição, backup/restauração testados, CI local.
 
 ```bash
+tools/dev_db.sh start
 cd backend && pip install -r requirements.txt
-python -m pytest -q                                   # 30 testes
-TORRE_CICLO_S=10 python -m uvicorn app.api.main:app_factory --factory --port 8000
-# http://localhost:8000   (TV: /?tv=1)
+python -m app.infra.migrar && python -m app.infra.seed_demo
+python -m app.worker.main &            # TORRE_CICLO_S=60 (padrão)
+python -m uvicorn app.api.main:app_factory --factory --port 8000     # http://localhost:8000
+cd .. && tools/ci_local.sh             # 46 testes
 ```
-Usuários fictícios: `plantonista/plantao123`, `supervisor/super123`, `tv/tv-sala-123` (somente leitura).
-Ou: `docker compose -f deploy/docker-compose.yml up --build`.
+Usuários fictícios: `visualizador/visu123`, `plantonista/plantao123`, `supervisor/super123`, `gestor/gestor123`,
+`admin/admin123`, `tv/tv-sala-123` (dispositivo, somente leitura, só de 127.0.0.0/8).
+Detalhes: `docs/RUNBOOK.md`, `docs/adr/0012-*.md`.
 
-**Limites desta fase:** estado em memória, sem GPS, sem SSE, sem RBAC completo (Fase 2); adapter TTL real
-depende da Fase 0 (ver `docs/PENDENCIAS.md`).
+**Não testado:** Docker Compose e Caddy/HTTPS (sem Docker neste ambiente). **Adapter TTL real:** depende da Fase 0.

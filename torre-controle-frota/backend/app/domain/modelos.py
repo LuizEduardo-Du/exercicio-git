@@ -5,6 +5,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
+from typing import Any
 
 
 class Fase(str, Enum):
@@ -46,7 +47,7 @@ class TransicaoInvalida(Exception):
 
 
 def novo_id() -> str:
-    return uuid.uuid4().hex[:12]
+    return str(uuid.uuid4())
 
 
 @dataclass(frozen=True)
@@ -155,7 +156,7 @@ class Conflito:
     chave_cte: str
     descricao: str
     criado_em: datetime
-    payload: dict
+    payload: dict[str, Any]
     status: str = "ABERTO"  # ABERTO | RESOLVIDO
     resolvido_em: datetime | None = None
     resolucao: str | None = None

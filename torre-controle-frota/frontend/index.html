@@ -30,13 +30,13 @@
   button:hover{background:#3a4c64}
   #login{max-width:320px;margin:15vh auto;background:var(--card);padding:20px;border-radius:8px;border:1px solid var(--br)}
   #login input{width:100%;margin:6px 0;padding:8px;background:#0e131a;border:1px solid var(--br);color:var(--tx);border-radius:4px}
-  body.tv header button,body.tv .acoes{display:none} body.tv{font-size:18px} body.tv .kpi b{font-size:34px}
+  body.ro .acoes{display:none} body.tv header button{display:none} body.tv{font-size:18px} body.tv .kpi b{font-size:34px}
 </style>
 </head>
 <body>
 <div id="login" hidden>
   <h1>Torre de Controle da Frota</h1>
-  <p><span class="selo">DADOS FICTÍCIOS — Fase 1</span></p>
+  <p><span class="selo">DADOS FICTÍCIOS — Fase 2</span></p>
   <input id="u" placeholder="usuário" autocomplete="username">
   <input id="s" type="password" placeholder="senha" autocomplete="current-password">
   <button id="entrar">Entrar</button> <span id="erro" style="color:var(--verm)"></span>
@@ -44,7 +44,7 @@
 <div id="app" hidden>
   <header>
     <h1>Torre de Controle da Frota</h1><span class="selo">DADOS FICTÍCIOS</span>
-    <span class="sp"></span><span id="ref" style="color:var(--mut)"></span>
+    <span class="sp"></span><span id="rt" style="font-size:12px"></span><span id="ref" style="color:var(--mut)"></span>
     <span id="quem" style="color:var(--mut)"></span><button id="sair">Sair</button>
   </header>
   <div class="faixa" id="faixa"></div>
@@ -66,21 +66,33 @@ const fmt = d => d ? new Date(d).toLocaleString('pt-BR',{timeZone:'America/Bahia
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ROT = {NO_PRAZO:'✔ No prazo', EM_RISCO:'⚠ Em risco', ATRASADA:'✖ Atrasada'};
 let timer;
+const csrf = () => (document.cookie.split('; ').find(c => c.startsWith('torre_csrf=')) || '').split('=')[1] || '';
 async function api(path, opt={}) {
-  const r = await fetch('/api/v1'+path, {credentials:'same-origin', headers:{'Content-Type':'application/json', ...(opt.headers||{})}, ...opt});
+  const h = {'Content-Type':'application/json', ...(opt.headers||{})};
+  if ((opt.method||'GET') !== 'GET') h['X-CSRF-Token'] = csrf();
+  const r = await fetch('/api/v1'+path, {credentials:'same-origin', ...opt, headers:h});
   if (r.status === 401) { mostrarLogin(); throw new Error('401'); }
   const j = await r.json().catch(()=>({}));
   if (!r.ok) throw new Error(j.detail || j.title || r.status);
   return j;
 }
-function mostrarLogin(){ clearInterval(timer); $('app').hidden = true; $('login').hidden = false; }
+let es, debounce;
+function tempoReal(){
+  if (es) es.close();
+  es = new EventSource('/api/v1/stream/eventos');
+  const marca = ok => { $('rt').textContent = ok ? '● tempo real' : '○ reconectando…'; $('rt').style.color = ok ? 'var(--verde)' : 'var(--amar)'; };
+  es.onopen = () => marca(true); es.onerror = () => marca(false);
+  for (const t of ['viagem.atualizada','alerta.criado','alerta.atualizado','conflito.criado','conflito.resolvido'])
+    es.addEventListener(t, () => { clearTimeout(debounce); debounce = setTimeout(() => carregar().catch(()=>{}), 300); });
+}
+function mostrarLogin(){ if (es) es.close(); clearInterval(timer); $('app').hidden = true; $('login').hidden = false; }
 async function acao(fn){ try { await fn(); await carregar(); } catch(e){ alert(e.message); } }
 
 async function carregar() {
   const [res, vs, al, cf] = await Promise.all([api('/dashboard/resumo'), api('/viagens'), api('/alertas'), api('/conflitos?status=ABERTO')]);
   $('ref').textContent = 'atualizado ' + fmt(new Date());
   const fx = $('faixa'), idade = res.motor.idade_s;
-  const parado = idade === null || idade > 180, fonteErro = res.fonte.erro;
+  const parado = res.motor.parado, fonteErro = res.fonte.erro;
   fx.style.display = (parado || fonteErro) ? 'block' : 'none';
   fx.textContent = parado ? `⚠ MOTOR PARADO há ${idade===null?'?':Math.round(idade/60)} min — dados podem estar velhos` : `⚠ Fonte ${res.fonte.nome} com erro: ${fonteErro}`;
   const k = (n,l)=>`<div class="kpi"><b>${n}</b><span>${l}</span></div>`;
@@ -119,7 +131,8 @@ document.addEventListener('click', e => {
 });
 async function iniciar() {
   try { const me = await api('/auth/me'); $('quem').textContent = `${me.login} (${me.papel})`; $('login').hidden = true; $('app').hidden = false;
-    await carregar(); timer = setInterval(()=>carregar().catch(()=>{}), 30000); } catch(e){}
+    document.body.classList.toggle('ro', !me.pode_escrever);
+    await carregar(); tempoReal(); timer = setInterval(()=>carregar().catch(()=>{}), 30000); /* polling = rede de segurança do SSE */ } catch(e){}
 }
 $('entrar').onclick = async () => { try { await api('/auth/login',{method:'POST',body:JSON.stringify({login:$('u').value,senha:$('s').value})}); $('erro').textContent=''; iniciar(); } catch(e){ $('erro').textContent = e.message; } };
 $('sair').onclick = async () => { await api('/auth/logout',{method:'POST'}).catch(()=>{}); mostrarLogin(); };
