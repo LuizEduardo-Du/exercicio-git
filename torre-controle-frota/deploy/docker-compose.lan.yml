@@ -1,0 +1,12 @@
+# Modo REDE INTERNA (HTTP, sem DNS): a Torre responde em http://<IP-do-servidor>:8792, como o painel geral responde em :8791.
+# Uso: docker compose -f docker-compose.yml -f docker-compose.lan.yml up -d --build
+# O atalho deploy/windows/Abrir_Torre_de_Viagens.bat acha o servidor sozinho pela porta 8792 (/torre-ping).
+# ATENÇÃO: HTTP puro — a sessão trafega sem criptografia na rede interna (igual ao painel geral hoje). Prefira HTTPS quando possível.
+services:
+  proxy:
+    profiles: ["desligado"]          # sem Caddy
+  api:
+    ports: ["8792:8000"]
+    environment:
+      TORRE_COOKIE_SEGURO: "false"
+      TORRE_CONFIAR_PROXY: "false"

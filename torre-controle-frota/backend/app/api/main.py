@@ -656,6 +656,11 @@ def create_app(cfg: Settings | None = None, pool=None, monitor: bool = True) -> 
                              (min(limite, 500),)).fetchall()
         return jsonable_encoder([dict(zip(("id", "ocorrido_em", "usuario_id", "acao", "entidade", "entidade_id", "ip"), r)) for r in rows])
 
+    @app.get("/torre-ping")
+    def ping():
+        """Assinatura para o atalho da rede achar a Torre sem DNS nem IP fixo (mesmo padrão do launcher do painel geral)."""
+        return {"torre": "transbahia", "modulo": "viagens"}
+
     @app.get("/")
     def raiz():
         """index.html com o prefixo (BASE) injetado: o painel funciona em / ou atrás de /torre/ no sistema hospedeiro."""

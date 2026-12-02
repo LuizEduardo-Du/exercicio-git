@@ -3,6 +3,30 @@
 A Torre de Viagens será **uma opção dentro da Central de Controle** que a empresa já usa. Este documento diz como ela se encaixa, o que já está pronto
 e o que o supervisor precisa decidir/confirmar. Baseado numa foto da tela do sistema atual (sem dados pessoais copiados para cá).
 
+## 0. Atualização — o que o atalho "Abrir Painel Torre de Controle" revelou
+
+O arquivo recebido (`Abrir_Painel_Torre_de_Controle.exe`) **não é um executável**: é um script de lote do Windows com PowerShell embutido (4 KB). Foi lido, **não executado**.
+Ele não envia dados para fora; só procura o painel na rede e abre o navegador. Fatos que ele mostra sobre o sistema atual:
+
+| Fato no script | Consequência |
+|---|---|
+| O painel roda num **notebook** (nome de máquina citado como último recurso), não num servidor | O sistema hospedeiro depende de um notebook ligado e na rede (o próprio script avisa: "pode estar desligado, fora da empresa ou com o Wi-Fi caído") |
+| Porta **8791**, página `/geral`, assinatura em `/torre-ping` (`{"torre":"transbahia"}`) | É uma aplicação própria e leve, em HTTP; para a Torre seguir o mesmo padrão ela ganhou `/torre-ping` e a porta 8792 |
+| O atalho varre as faixas `10.2.x.x` à procura da porta, porque não há DNS nem IP fixo | A Torre usa o mesmo método (`deploy/windows/Abrir_Torre_de_Viagens.bat`) |
+| Modo `tv` abre o Chrome em tela cheia (quiosque) | Idem na Torre (`... tv` abre `?tv=1`; a TV precisa entrar uma vez com a conta de dispositivo; a sessão dura 30 dias) |
+| Usa `-ExecutionPolicy Bypass` e `iex` do próprio arquivo | Comum nesse tipo de atalho, mas pode ser bloqueado por antivírus/política da TI; vale a TI conhecer |
+
+**Isso muda o plano de instalação.** A Torre precisa de PostgreSQL + PostGIS e de um worker ligado 24 horas, com backup: **não deve rodar num notebook** nem no mesmo
+processo do painel geral. A recomendação é rodá-la no **servidor local do supervisor (Linux + Docker, que é o caminho testado)** e integrá-la ao painel geral de uma destas formas:
+
+| Opção | Como | Login | Esforço no painel geral | Estado |
+|---|---|---|---|---|
+| **A. Link para a Torre (recomendada para começar)** | O menu "Torre de Viagens" do painel geral abre `http://<IP-do-servidor>:8792/` (nova aba). Comando: `docker compose -f docker-compose.yml -f docker-compose.lan.yml up -d` | Login próprio da Torre (usuários do `usuarios_cli`) | Só adicionar um link/atalho | Pronta; atalho `.bat` **não testado no Windows** |
+| B. Dentro do painel geral por proxy (`/torre/`) | O painel geral encaminha `/torre/*` ao servidor da Torre com os cabeçalhos `X-Remote-*` (seções 2–3) | Único (herdado) | O painel geral precisa saber fazer proxy e repassar usuário/perfil | Pronta na Torre; depende do painel geral |
+| C. Tudo no notebook (Windows) | Rodar a Torre onde está o painel | — | — | **Não recomendada** (sem Docker/Windows testados; notebook não é servidor) |
+
+Comece pela **A**; migre para a **B** se o painel geral puder encaminhar `/torre/` (aí o plantonista usa um só login). Em qualquer opção, o painel geral continua sendo o dono do cadastro e da identidade; a Torre guarda o seu próprio banco.
+
 ## 1. O que a tela do sistema atual mostra (e o que isso implica)
 
 | Observação na tela | Implicação para a Torre |
@@ -91,7 +115,7 @@ O hospedeiro roda em HTTP por IP. Com login único, a sessão da Torre herda ess
 (2) a Torre nunca exposta direto: API em `127.0.0.1` ou rede interna do Docker; (3) `TORRE_SSO_PROXIES` com o menor conjunto de IPs possível; (4) revisar quem recebe o perfil Plantonista/Supervisor/Gestor no hospedeiro, porque ele passa a valer na Torre.
 
 ## 7. Perguntas para o supervisor (precisamos das respostas para fechar o encaixe)
-1. Qual é a tecnologia/servidor web da Central de Controle (nginx, Apache, IIS, aplicação Node/Python/PHP...)? Quem administra o proxy?
+1. Qual é a tecnologia do painel geral (a aplicação que responde em `:8791`: Python, Node, outra)? Ele consegue encaminhar `/torre/*` para outro servidor? Quem o mantém? Pode continuar num notebook?
 2. Como o hospedeiro autentica hoje (sessão por cookie, JWT, tabela de usuários)? Dá para ele repassar `X-Remote-User/Nome/Perfil`? Quais são os **nomes exatos dos perfis**?
 3. Qual banco de dados guarda CT-e/MDF-e, cargas, frota e rotas? Há API? Podemos criar um usuário **somente leitura**?
 4. O CT-e autorizado entra por qual caminho (TTL → hospedeiro, ou o hospedeiro emite)?

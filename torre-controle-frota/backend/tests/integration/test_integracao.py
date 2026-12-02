@@ -61,3 +61,9 @@ def test_perfil_do_hospedeiro_e_atualizado_a_cada_sessao_e_login_local_nao_entra
         assert c2.get("/api/v1/auth/me", headers={**H, "X-Remote-Perfil": "Supervisor"}).json()["papel"] == "SUPERVISOR"
         # a conta SSO tem senha aleatória: não dá para entrar com ela pelo formulário local
         assert c2.post("/api/v1/auth/login", json={"login": "sso:maria.souza", "senha": "qualquer"}).status_code == 401
+
+
+def test_ping_para_o_atalho_da_rede(pool):
+    with TestClient(create_app(cfg(), pool, monitor=False)) as c:
+        r = c.get("/torre-ping")           # sem login: só a assinatura, nenhum dado
+        assert r.status_code == 200 and r.json() == {"torre": "transbahia", "modulo": "viagens"}

@@ -16,6 +16,9 @@ Esta é uma versão de **DEMONSTRAÇÃO / HOMOLOGAÇÃO**. Ela funciona de ponta
 O que você pode fazer hoje: subir, ver funcionando, mostrar para a equipe, testar com plantonistas, avaliar a infraestrutura e preparar
 o servidor para quando os adapters reais chegarem.
 
+> **Integração com o painel geral (Central de Controle):** leia `docs/INTEGRACAO_CENTRAL_DE_CONTROLE.md` §0. Para a rede interna sem DNS, use `docker compose -f docker-compose.yml -f docker-compose.lan.yml up -d`
+> (Torre em `http://<IP>:8792`) e o atalho `deploy/windows/Abrir_Torre_de_Viagens.bat` (não testado no Windows).
+
 ## 2. Requisitos do servidor
 
 | Item | Mínimo para a demonstração | Observação |

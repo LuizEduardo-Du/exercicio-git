@@ -6,6 +6,7 @@
 > **Nova evidência (foto da Central de Controle):** o sistema atual já tem "Lançar carga" com viagem·lote, placas, motorista e rota, além de Frota, Rotas e
 > centros de custo, Auditoria de Jornada e Violações de Condutores. Isso provavelmente responde parte das perguntas 1 e 2 e muda a Fase 0: o trabalho passa a ser
 > **ler o hospedeiro** (somente leitura) e não montar tudo do zero. Veja `docs/INTEGRACAO_CENTRAL_DE_CONTROLE.md` §5 e §7.
+> O painel geral roda num **notebook** (porta 8791). A Torre **não** deve rodar ali: precisa de servidor ligado 24 h (INTEGRACAO §0).
 
 1. [BLOQUEANTE] Como o TTL liga o CT-e à placa e ao motorista? Qual campo guarda data/hora de autorização?
 2. [BLOQUEANTE] A empresa emite e encerra MDF-e nas viagens intraestaduais?

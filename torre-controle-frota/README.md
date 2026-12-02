@@ -17,7 +17,7 @@ gasto** e avisa o plantão quando há risco de passar do prazo.
 | Documento | Para quê |
 |---|---|
 | `docs/VISAO_GERAL.md` | O que é, arquitetura, estado por fase, limites |
-| `docs/INTEGRACAO_CENTRAL_DE_CONTROLE.md` | **Como a Torre entra como opção dentro da Central de Controle** (menu, login único, tema, proxy, dados) |
+| `docs/INTEGRACAO_CENTRAL_DE_CONTROLE.md` | **Como a Torre entra como opção dentro da Central de Controle** (menu, login único, tema, proxy, dados, atalho de rede) |
 | `docs/INSTALACAO.md` | Instalar, proteger, fazer backup, atualizar, resolver problemas |
 | `docs/RUNBOOK.md` | Operação do dia a dia e o que fazer quando algo para |
 | `docs/MANUAL_PLANTONISTA.md` | Uso do painel (1 página) |
@@ -35,7 +35,7 @@ tools/dev_db.sh start                       # PostgreSQL 16 + PostGIS de desenvo
 cd backend && pip install -r requirements-dev.txt
 python -m app.infra.migrar && python -m app.infra.seed_demo
 python -m app.worker.main &                 # e: python -m uvicorn app.api.main:app_factory --factory --port 8000
-cd .. && tools/ci_local.sh                  # lint + tipos + 141 testes
+cd .. && tools/ci_local.sh                  # lint + tipos + 142 testes
 ```
 Entrar na demonstração (senhas públicas, troque em qualquer servidor): `plantonista/plantao123`, `supervisor/super123`, `gestor/gestor123`, `admin/admin123`.
 
