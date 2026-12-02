@@ -1,5 +1,8 @@
 # Pendências (bloqueantes primeiro)
 
+> Resumo para o supervisor: **sem as respostas 1–3 abaixo não há como ligar o TTL e o rastreador reais**; é isso que separa a demonstração da operação.
+> Respostas e acessos devem ser levados à Fase 0 (`docs/PROMPT_V2_ANALISE_COMPLETA.md` §3 e §19).
+
 1. [BLOQUEANTE] Como o TTL liga o CT-e à placa e ao motorista? Qual campo guarda data/hora de autorização?
 2. [BLOQUEANTE] A empresa emite e encerra MDF-e nas viagens intraestaduais?
 3. [BLOQUEANTE] Qual o rastreador, frequência das posições, há macros?

@@ -95,6 +95,9 @@ def manutencao(pool, cfg, instancia: str = INSTANCIA) -> dict:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format='{"t":"%(asctime)s","n":"%(name)s","m":"%(message)s"}')
     cfg = settings()
+    if cfg.fontes != "demo":
+        raise SystemExit("TORRE_FONTES=%r não é suportado: só existem as fontes FICTÍCIAS (demo). Os adapters reais do TTL e do "
+                         "rastreador dependem da Fase 0 (veja docs/PENDENCIAS.md)." % cfg.fontes)
     pool = criar_pool(cfg.db_dsn)
     fonte, rastreador = fonte_demo(pool)
     lider, ultima_manut = Lider(cfg.db_dsn), datetime.min.replace(tzinfo=timezone.utc)

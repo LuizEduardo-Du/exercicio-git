@@ -9,8 +9,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..infra.demo_geo import CORREDOR, km_do_local
+from ..paths import raiz
 
-CAMINHO_PADRAO = Path(__file__).resolve().parents[3] / "data" / "backtest" / "viagens.json.gz"
+CAMINHO_PADRAO = raiz() / "data" / "backtest" / "viagens.json.gz"
 L = CORREDOR.comprimento_km
 
 

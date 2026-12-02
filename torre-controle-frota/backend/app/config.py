@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     sessao_horas: int = 12
     sessao_dispositivo_dias: int = 30
     retencao_posicoes_dias: int = 180
+    fontes: str = "demo"              # só 'demo' existe: os adapters reais (TTL, rastreador) dependem da Fase 0
 
 
 def settings() -> Settings:

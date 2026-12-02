@@ -1,33 +1,50 @@
-# Runbook (Fase 2)
+# Runbook de operação
 
-## Subir (desenvolvimento, sem Docker)
+Comandos de Docker rodam em `torre-controle-frota/deploy/`. Instalação: `INSTALACAO.md`.
+
+## Rotina
+| Quando | O quê |
+|---|---|
+| Todo dia (automático) | `./backup_docker.sh` no cron; `watchdog.sh` a cada 2 min |
+| Toda semana | Olhar `docker compose ps`, espaço em disco (`df -h`, `docker system df`) e `GET /api/v1/admin/auditoria/verificar` (cadeia íntegra) |
+| Todo mês | `./backup_docker.sh --testar` e anotar a data/resultado em `docs/RESTAURACOES.log`; copiar backups para fora do servidor |
+| Ao mudar a norma/convenção | Validar parâmetros legais (`/api/v1/admin/parametros`) — valor novo = nova vigência |
+
+## Subir, parar, ver logs
 ```bash
-tools/dev_db.sh start                                  # PostgreSQL 16 + PostGIS na porta 5433
-cd backend && pip install -r requirements.txt
-python -m app.infra.migrar && python -m app.infra.seed_demo      # migrações + dados/usuários FICTÍCIOS
-TORRE_CICLO_S=60 python -m app.worker.main &                      # worker (pode subir 2: só o líder trabalha)
-python -m uvicorn app.api.main:app_factory --factory --port 8000
+docker compose up -d            # sobe (aplica migrações novas sozinho)
+docker compose stop             # para sem perder dados
+docker compose logs -f worker   # ou api, db, proxy
+docker compose restart worker
+docker compose down -v          # CUIDADO: apaga o banco (só para recomeçar a demonstração)
 ```
-Produção (Linux): `cd deploy && cp .env.exemplo .env && docker compose up -d --build` (não testado ainda).
-
-## Parar / atualizar
-Parar o worker não perde dados. Atualizar: subir a nova versão, rodar `python -m app.infra.migrar`, reiniciar `api` e `worker`.
+Sem Docker: `systemctl status|restart torre-api torre-worker`, `journalctl -u torre-worker -f`. Manualmente:
+`cd /opt/torre/backend && set -a && . ../torre.env && set +a && ../venv/bin/python -m app.worker.main` (e `-m uvicorn app.api.main:app_factory --factory --port 8000`).
 
 ## Se o motor parar
-Sinais: faixa vermelha "MOTOR PARADO" no painel, `/api/v1/health` com `motor_ok=false`, `deploy/watchdog.sh` avisando.
-1. `docker compose logs worker` (ou o log do processo). 2. Reiniciar o worker. 3. Se houver outro worker em espera,
-ele assume sozinho em segundos (a trava de líder cai com a conexão). Os CT-e não se perdem: a ingestão é idempotente.
+Sinais: faixa vermelha "MOTOR PARADO", `/api/v1/health` com `motor_ok=false`, aviso do watchdog, alerta crítico `MOTOR_PARADO` (gerado pela API).
+1. `docker compose logs --tail 100 worker` — procure `ciclo falhou`. 2. `docker compose restart worker`.
+3. Se subir um segundo worker, ele fica de reserva e assume sozinho se o líder cair (trava de líder no PostgreSQL).
+Nenhum CT-e se perde: a ingestão é idempotente e relê a janela ao voltar.
 
-## Se a fonte (TTL) cair
-O painel mostra faixa "Fonte com erro"; dados ficam como estavam. Ao voltar, o próximo ciclo recupera.
+## Se uma fonte (TTL/rastreador) cair
+Faixa "Fonte ... com erro" e alerta `FONTE_DEFASADA` (atenção após 10 min, crítico após 30). Os dados ficam como estavam e o painel marca os veículos
+"sem sinal" conforme o caso. Ao voltar, o próximo ciclo recupera sozinho (posições antigas são reprocessadas).
 
-## Backup e restauração
-`deploy/backup.sh` diário (cron). Mensalmente: `deploy/restore_test.sh` e registrar a saída em `docs/RESTAURACOES.log`.
-Para restaurar de verdade: `createdb torre && pg_restore --no-owner -d torre arquivo.dump`, depois `python -m app.infra.migrar`.
+## Se o banco não subir / disco cheio
+`docker compose logs db`. Disco cheio: apague backups antigos e `docker system prune`; as posições têm retenção de 180 dias (partições antigas são
+descartadas pela manutenção horária). Em último caso: restaurar o último backup (INSTALACAO §8).
 
-## Auditoria
-`GET /api/v1/admin/auditoria/verificar` (GESTOR+) ou `SELECT * FROM auditoria_verifica()`. Cadeia quebrada = tratar como
-incidente de segurança. A manutenção horária do worker registra o resultado em `worker_heartbeat` (ciclo AUDITORIA).
+## Conflitos em massa
+Se centenas de CT-es caírem na fila de conflitos (ex.: rota nova não cadastrada), resolva a causa (cadastrar rota/vínculo) e use "Descartar" só com motivo
+claro — descartar não apaga o documento, só encerra o conflito.
 
-## CI local
-`tools/ci_local.sh` (ruff, mypy --strict no domínio, pytest com cobertura ≥ 80% no domínio; exige o banco de teste).
+## Alterar parâmetros
+`GET /api/v1/admin/parametros` (GESTOR+) lista; `POST /api/v1/admin/parametros` (ADMIN) cria nova vigência (o valor antigo fica no histórico);
+`POST /api/v1/admin/parametros/{chave}/validar` (GESTOR+) registra a validação do jurídico/RH. Viagens em andamento mantêm o snapshot em que começaram.
+
+## Usuários
+`docker compose exec api python -m app.infra.usuarios_cli listar | criar-admin | trocar-senha | desativar` (INSTALACAO §6).
+
+## Backtest
+`python tools/backtest.py` (ou `POST /api/v1/admin/backtest`, GESTOR+) reexecuta o motor sobre `data/backtest/` e atualiza `docs/BACKTEST.md`.

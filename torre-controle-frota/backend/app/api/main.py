@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
@@ -18,6 +17,7 @@ from ..domain.cascata import calcular_cascata
 from ..domain.modelos import Fase, TransicaoInvalida
 from ..domain.prazo import cor_painel
 from ..infra.db import criar_pool
+from ..paths import raiz
 from ..services import motor
 from ..services.torre import Torre, VersaoConflitante
 from ..services.uow import escrita, leitura
@@ -25,8 +25,8 @@ from . import seguranca as seg
 from .seguranca import COOKIE, COOKIE_CSRF, PERFIS, Usuario, exigir
 from .sse import Notificador, gerar_eventos
 
-FRONT = Path(__file__).resolve().parents[3] / "frontend"
-TILES = Path(__file__).resolve().parents[3] / "data" / "tiles"
+FRONT = raiz() / "frontend"
+TILES = raiz() / "data" / "tiles"
 
 
 class Login(BaseModel):
