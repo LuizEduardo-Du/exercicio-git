@@ -8,9 +8,11 @@ from datetime import datetime, timedelta, timezone
 
 import psycopg
 
+from ..adapters.sources.rastreador_ficticio import RastreadorFicticio
 from ..adapters.sources.ttl_ficticio import TtlFicticio
 from ..config import settings
 from ..infra.db import LOCK_LIDER, criar_pool
+from ..services.ingestao_gps import ingerir_posicoes
 from ..services.uow import agora_utc, escrita
 
 log = logging.getLogger("torre.worker")
@@ -49,16 +51,19 @@ def fonte_demo(pool):
         c.execute("INSERT INTO estado_demo (chave, valor) VALUES ('base', %s) ON CONFLICT DO NOTHING",
                   (agora_utc().isoformat(),))
         base = c.execute("SELECT valor FROM estado_demo WHERE chave='base'").fetchone()[0]
-    return TtlFicticio(datetime.fromisoformat(base))
+    b = datetime.fromisoformat(base)
+    return TtlFicticio(b), RastreadorFicticio(b)
 
 
-def executar_ciclo(pool, fonte, instancia: str = INSTANCIA, clock=agora_utc) -> None:
-    """Um ciclo com heartbeat de início (commitado) e de fim."""
+def executar_ciclo(pool, fonte, rastreador=None, instancia: str = INSTANCIA, clock=agora_utc) -> None:
+    """Um ciclo com heartbeat de início (commitado) e de fim: posições → TTL → paradas/prazo/alertas."""
     ini = clock()
     with pool.connection() as c:
         hb = c.execute("INSERT INTO worker_heartbeat (instancia, ciclo, iniciado_em, status) VALUES (%s,'CALCULO',%s,'EXECUTANDO') "
                        "RETURNING id", (instancia, ini)).fetchone()[0]
     try:
+        if rastreador is not None:
+            ingerir_posicoes(pool, rastreador, clock())
         with escrita(pool, fonte, clock) as (torre, _):
             torre.ciclo()
         status, erro = "OK", None
@@ -91,13 +96,14 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format='{"t":"%(asctime)s","n":"%(name)s","m":"%(message)s"}')
     cfg = settings()
     pool = criar_pool(cfg.db_dsn)
-    lider, fonte, ultima_manut = Lider(cfg.db_dsn), fonte_demo(pool), datetime.min.replace(tzinfo=timezone.utc)
+    fonte, rastreador = fonte_demo(pool)
+    lider, ultima_manut = Lider(cfg.db_dsn), datetime.min.replace(tzinfo=timezone.utc)
     log.info("worker %s iniciado", INSTANCIA)
     while True:
         if not lider.tentar():
             time.sleep(min(cfg.ciclo_s, 5))
             continue
-        executar_ciclo(pool, fonte)
+        executar_ciclo(pool, fonte, rastreador)
         if agora_utc() - ultima_manut > timedelta(hours=1):
             log.info("manutenção: %s", manutencao(pool, cfg))
             ultima_manut = agora_utc()

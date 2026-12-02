@@ -10,3 +10,11 @@
 8. Sistema operacional do servidor; Docker é permitido?
 9. Quantos plantonistas por turno e como dividem as viagens?
 10. Horas não justificadas entram na avaliação do motorista? (define fluxo de contestação)
+
+## Fase 3 (GPS) — perguntas ao fornecedor do rastreador
+- Frequência real das posições com o veículo andando e parado; atraso típico de entrega; se há **buffer** que descarrega em lote.
+- O equipamento tem **teclado de macros** (refeição, descanso, fiscalização)? Quais códigos? (RF-30 depende disso.)
+- Existe **botão de pânico** e como ele chega? (Fase 4.)
+- Coordenadas reais de bases, clientes, postos fiscais e pontos de parada autorizados, e o **corredor oficial** de cada rota
+  (os dados atuais são FICTÍCIOS e aproximados: a linha reta entre cidades dá ~813 km, não os ~920 km rodoviários).
+- Valores reais de raio de geocerca por local e do tempo típico de descarga (hoje 500 m e "tudo no cliente = descarga").

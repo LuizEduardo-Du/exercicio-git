@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Torre de Controle da Frota</title>
+<link rel="stylesheet" href="/static/vendor/maplibre-gl.css">
 <style>
   :root{--bg:#10151c;--card:#1a222d;--tx:#e8edf3;--mut:#8b98a8;--verde:#2ecc71;--amar:#f1c40f;--verm:#ff5c5c;--br:#2a3544}
   *{box-sizing:border-box} body{margin:0;font:15px system-ui,sans-serif;background:var(--bg);color:var(--tx)}
@@ -31,12 +32,23 @@
   #login{max-width:320px;margin:15vh auto;background:var(--card);padding:20px;border-radius:8px;border:1px solid var(--br)}
   #login input{width:100%;margin:6px 0;padding:8px;background:#0e131a;border:1px solid var(--br);color:var(--tx);border-radius:4px}
   body.ro .acoes{display:none} body.tv header button{display:none} body.tv{font-size:18px} body.tv .kpi b{font-size:34px}
+  tr.lin{cursor:pointer} tr.lin:hover td{background:#202b39}
+  .mov{font-size:11px;padding:1px 6px;border-radius:8px;background:#2a3544;color:var(--mut)} .mov.SEM_SINAL{background:#5c2b2b;color:#ffb3b3}
+  .mov.PARADO{background:#3a3112;color:var(--amar)} .mov.EM_MOVIMENTO{background:#12341f;color:var(--verde)}
+  #det{position:fixed;inset:0;background:#0009;display:none;z-index:10} #det.on{display:block}
+  #detbox{position:absolute;inset:3% 4%;background:var(--bg);border:1px solid var(--br);border-radius:10px;display:grid;grid-template-columns:1.2fr 1fr;gap:10px;padding:12px;overflow:auto}
+  @media(max-width:1000px){#detbox{grid-template-columns:1fr}}
+  #mapa{height:380px;border-radius:8px;border:1px solid var(--br)} .abas button.at{background:#3a4c64}
+  .seg{display:flex;height:26px;border-radius:5px;overflow:hidden;margin:6px 0} .seg i{display:block;height:100%}
+  .leg span{display:inline-block;margin:2px 10px 2px 0;font-size:12px} .leg b{display:inline-block;width:10px;height:10px;margin-right:4px;border-radius:2px}
+  .tl{max-height:260px;overflow:auto;font-size:13px} .tl div{padding:3px 0;border-top:1px solid var(--br)}
+  .x{float:right}
 </style>
 </head>
 <body>
 <div id="login" hidden>
   <h1>Torre de Controle da Frota</h1>
-  <p><span class="selo">DADOS FICTÍCIOS — Fase 2</span></p>
+  <p><span class="selo">DADOS FICTÍCIOS — Fase 3</span></p>
   <input id="u" placeholder="usuário" autocomplete="username">
   <input id="s" type="password" placeholder="senha" autocomplete="current-password">
   <button id="entrar">Entrar</button> <span id="erro" style="color:var(--verm)"></span>
@@ -51,14 +63,16 @@
   <div class="kpis" id="kpis"></div>
   <main>
     <section><h2>Viagens ativas (maior consumo do SLA primeiro)</h2>
-      <table><thead><tr><th>#</th><th>Placa / Motorista</th><th>Situação</th><th>SLA consumido</th><th>Prazo contratual</th><th>ETA P50 / P80 (sem GPS)</th><th class="acoes"></th></tr></thead>
+      <table><thead><tr><th>#</th><th>Placa / Motorista</th><th>Situação / Movimento</th><th>SLA consumido</th><th>Prazo contratual</th><th>ETA P50 / P80 (sem GPS)</th><th class="acoes"></th></tr></thead>
       <tbody id="viagens"></tbody></table></section>
     <div>
       <section style="margin-bottom:12px"><h2>Alertas abertos</h2><div id="alertas"></div></section>
       <section><h2>Fila de conflitos</h2><div id="conflitos"></div></section>
     </div>
   </main>
+  <div id="det"><div id="detbox"></div></div>
 </div>
+<script src="/static/vendor/maplibre-gl.js"></script>
 <script>
 const TV = new URLSearchParams(location.search).has('tv'); if (TV) document.body.classList.add('tv');
 const $ = id => document.getElementById(id);
@@ -99,8 +113,8 @@ async function carregar() {
   $('kpis').innerHTML = k(res.viagens_ativas,'viagens ativas')+k(res.por_situacao.NO_PRAZO,'no prazo')+k(res.por_situacao.EM_RISCO,'em risco')+k(res.por_situacao.ATRASADA,'atrasadas')+k(res.conflitos_abertos,'conflitos abertos')+k(res.alertas_criticos_abertos,'alertas críticos');
   $('viagens').innerHTML = vs.map(v => {
     const c = v.calculo, pct = Math.min(100, c.pct_sla), cor = {verde:'var(--verde)',amarelo:'var(--amar)',vermelho:'var(--verm)'}[v.cor];
-    return `<tr><td>${v.numero}</td><td><b>${esc(v.placa)}</b><br><small>${esc(v.motorista)} · ${esc(v.fase)}</small></td>
-      <td><span class="tag ${v.cor}">${ROT[c.situacao]}</span></td>
+    return `<tr class="lin" data-det="${v.id}"><td>${v.numero}</td><td><b>${esc(v.placa)}</b><br><small>${esc(v.motorista)} · ${esc(v.fase)}</small></td>
+      <td><span class="tag ${v.cor}">${ROT[c.situacao]}</span><br><span class="mov ${v.movimento}">${esc(v.movimento.replace('_',' ').toLowerCase())}</span>${v.km_percorridos!=null?` <small>km ${v.km_percorridos}</small>`:''}</td>
       <td><div class="barra"><i style="width:${pct}%;background:${cor}"></i></div><small>${c.pct_sla.toFixed(0)}% (${c.horas_decorridas.toFixed(1)} h)</small></td>
       <td>${fmt(v.prazo_contratual_em)}${v.snapshot.inicio_estimado?' <small>(início estimado)</small>':''}</td>
       <td>${fmt(c.eta_p50)}<br><small>${fmt(c.eta_p80)}</small></td>
@@ -129,6 +143,58 @@ document.addEventListener('click', e => {
   if (d.mant) conf(d.mant, 'MANTER_VIAGEM', 'Por que manter a viagem?');
   if (d.desc) conf(d.desc, 'DESCARTAR', 'Motivo do descarte:');
 });
+
+// ------------------------------------------------------------------ detalhe da viagem (mapa offline, cascata, linha do tempo)
+const COR_SEG = {PATIO_ORIGEM:'#e67e22',DIRECAO:'#2ecc71',ORCADO:'#5dade2',EXTRAORDINARIO:'#9b59b6',NAO_JUSTIFICADO:'#ff5c5c',PENDENTE:'#f1c40f',FILA_DESTINO:'#e91e63',DESCARGA:'#95a5a6'};
+const NOME_SEG = {PATIO_ORIGEM:'Pátio de origem após o CT-e',DIRECAO:'Direção',ORCADO:'Pausas/descansos orçados',EXTRAORDINARIO:'Extraordinário justificado',NAO_JUSTIFICADO:'Não justificado',PENDENTE:'Pendente de classificação',FILA_DESTINO:'Fila no destino',DESCARGA:'Descarga / permanência'};
+const CATS = {EXTRAORDINARIA_JUSTIFICADA:['FISCALIZACAO','PANE','CLIMA','INTERDICAO_VIA','ACIDENTE','EMERGENCIA','FILA_CLIENTE'],ORCADA:['PAUSA_DIRECAO','REFEICAO','ABASTECIMENTO','DESCANSO_INTERJORNADA'],NAO_JUSTIFICADA:['OUTRO']};
+let mapa, base, detId;
+const hm = h => `${Math.floor(h)} h ${String(Math.round((h%1)*60)).padStart(2,'0')} min`;
+async function abrirDetalhe(id) {
+  detId = id; $('det').classList.add('on');
+  const [v, cas, tl, pos] = await Promise.all([api('/viagens/'+id), api('/viagens/'+id+'/cascata'), api('/viagens/'+id+'/timeline'), api('/viagens/'+id+'/posicoes')]);
+  base = base || await api('/mapa/base');
+  const escreve = !document.body.classList.contains('ro');
+  const barra = Object.entries(cas.segmentos).filter(([,h])=>h>0.005).map(([k,h])=>`<i title="${NOME_SEG[k]}: ${hm(h)}" style="width:${100*h/cas.total_h}%;background:${COR_SEG[k]}"></i>`).join('');
+  const leg = Object.entries(cas.segmentos).filter(([,h])=>h>0.005).map(([k,h])=>`<span><b style="background:${COR_SEG[k]}"></b>${NOME_SEG[k]}: <strong>${hm(h)}</strong></span>`).join('');
+  const extra = Object.entries(cas.extraordinarias).map(([m,h])=>`${esc(m)} ${hm(h)}`).join(' · ');
+  const pars = v.paradas.slice().reverse().map(p => {
+    const dur = ((p.fim_em ? new Date(p.fim_em) : new Date()) - new Date(p.inicio_em))/60000;
+    const sel = escreve ? `<span class="acoes"><select data-par="${p.id}">${'<option value="">classificar…</option>'+Object.entries(CATS).flatMap(([c,ms])=>ms.map(m=>`<option value="${c}|${m}">${m} (${c.split('_')[0].toLowerCase()})</option>`)).join('')}</select></span>`:'';
+    return `<div class="item ${p.categoria==='PENDENTE'&&!p.motivo?'ATENCAO':'INFO'}"><b>${esc(p.motivo||'SEM CLASSIFICAÇÃO')}</b> · ${esc(p.categoria)} <small>(${esc(p.classificado_por||'—')})</small><br><small>${fmt(p.inicio_em)} → ${p.fim_em?fmt(p.fim_em):'em andamento'} · ${Math.round(dur)} min</small> ${sel}</div>`;
+  }).join('') || '<small>Nenhuma parada detectada</small>';
+  $('detbox').innerHTML = `<section><button class="x" id="fechar">Fechar ✕</button><h2>#${v.numero} · ${esc(v.placa)} · ${esc(v.motorista)} · ${esc(v.fase)}</h2>
+      <div style="color:var(--mut);margin-bottom:6px">${esc(v.rota)} ${v.reboques.length?'· reboques '+esc(v.reboques.join(', ')):''} · ${v.entregas.map(e=>esc(e.nome)+' ('+esc(e.status)+')').join(' → ')}</div>
+      <div id="mapa"></div><small>Mapa 100% local (sem internet): corredor, locais cadastrados e trilha GPS${base.pmtiles?'; PMTiles instalado':'; sem PMTiles instalado — veja tools/gerar_pmtiles.md'}.</small>
+      <h2 style="margin-top:12px">Onde o tempo foi gasto — ${hm(cas.total_h)}${cas.incompleta?' (até agora)':''}</h2>
+      <div class="seg">${barra}</div><div class="leg">${leg}</div>
+      <small>Cobertura de classificação das paradas em trânsito: <b>${cas.cobertura_pct}%</b>${extra?' · Extraordinário: '+extra:''}</small></section>
+    <section><h2>Paradas</h2><div style="max-height:250px;overflow:auto">${pars}</div>
+      <h2 style="margin-top:12px">Linha do tempo</h2><div class="tl">${tl.slice().reverse().map(x=>`<div><small>${fmt(x.em)}</small> <b>${esc(x.eixo)}</b> ${esc(x.texto)}</div>`).join('')}</div></section>`;
+  $('fechar').onclick = () => { $('det').classList.remove('on'); if (mapa) { mapa.remove(); mapa = null; } detId = null; };
+  desenharMapa(v, pos.pontos);
+}
+function desenharMapa(v, pontos) {
+  if (mapa) mapa.remove();
+  mapa = new maplibregl.Map({container:'mapa', attributionControl:false, style:{version:8, sources:{}, layers:[{id:'bg',type:'background',paint:{'background-color':'#0b1118'}}]},
+    bounds:[[-46.2,-13.2],[-38.2,-11.7]], fitBoundsOptions:{padding:20}});
+  mapa.on('load', () => {
+    mapa.addSource('cor', {type:'geojson', data:{type:'Feature',geometry:{type:'LineString',coordinates:base.corredor}}});
+    mapa.addLayer({id:'cor',type:'line',source:'cor',paint:{'line-color':'#3b5068','line-width':4}});
+    mapa.addSource('loc', {type:'geojson', data:{type:'FeatureCollection',features:base.locais.map(l=>({type:'Feature',properties:{n:l.nome},geometry:{type:'Point',coordinates:[l.lon,l.lat]}}))}});
+    mapa.addLayer({id:'loc',type:'circle',source:'loc',paint:{'circle-radius':6,'circle-color':'#5dade2','circle-stroke-color':'#fff','circle-stroke-width':1}});
+    mapa.addSource('trilha', {type:'geojson', data:{type:'Feature',geometry:{type:'LineString',coordinates:pontos.map(p=>[p[2],p[1]])}}});
+    mapa.addLayer({id:'trilha',type:'line',source:'trilha',paint:{'line-color':'#2ecc71','line-width':3}});
+    if (v.ultima_lat != null) new maplibregl.Marker({color:'#ff5c5c'}).setLngLat([v.ultima_lon, v.ultima_lat]).setPopup(new maplibregl.Popup().setText(v.placa)).addTo(mapa);
+    base.locais.forEach(l => { const e = document.createElement('div'); e.textContent = l.nome; e.style.cssText = 'font-size:11px;color:#cfd8e3;margin-top:14px;text-shadow:0 0 3px #000;white-space:nowrap'; new maplibregl.Marker({element:e}).setLngLat([l.lon,l.lat]).addTo(mapa); });
+  });
+}
+document.addEventListener('change', e => {
+  const id = e.target.dataset && e.target.dataset.par; if (!id || !e.target.value) return;
+  const [categoria, motivo] = e.target.value.split('|'); const obs = prompt('Observação (opcional):') || null;
+  api(`/paradas/${id}/classificar`, {method:'POST', body:JSON.stringify({categoria, motivo, observacao:obs})}).then(()=>abrirDetalhe(detId).then(carregar)).catch(er=>alert(er.message));
+});
+document.addEventListener('click', e => { const tr = e.target.closest('tr[data-det]'); if (tr && !e.target.closest('button')) abrirDetalhe(tr.dataset.det).catch(er=>alert(er.message)); });
 async function iniciar() {
   try { const me = await api('/auth/me'); $('quem').textContent = `${me.login} (${me.papel})`; $('login').hidden = true; $('app').hidden = false;
     document.body.classList.toggle('ro', !me.pode_escrever);

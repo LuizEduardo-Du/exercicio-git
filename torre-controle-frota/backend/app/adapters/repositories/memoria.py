@@ -12,6 +12,9 @@ class RepoMemoria:
         self.cte_vistos: set[str] = set()           # chave -> já tratado (viagem ou conflito)
         self.cte_cancelamento_aplicado: set[str] = set()
         self.proximo_numero = 1
+        self.posicoes: dict[str, list] = {}   # viagem_id -> posições da janela de processamento
+        self.macros: dict[str, list] = {}
+        self.paradas_removidas: list[str] = []
         self.registros_vistos: dict[str, object] = {}  # chave -> CteRegistro lido neste ciclo (para persistir documentos)
 
     def viagem_ativa_do_veiculo(self, placa: str) -> Viagem | None:
@@ -24,3 +27,6 @@ class RepoMemoria:
         n = self.proximo_numero
         self.proximo_numero += 1
         return n
+
+    def carregar_janela(self, torre, v) -> None:  # o repositório em memória não tem posições persistidas
+        self.posicoes.setdefault(v.id, [])

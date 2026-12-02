@@ -11,6 +11,11 @@ REGRAS = {
     "CONFLITO_VINCULO": (False, "CT-e não virou viagem; precisa decisão humana"),
     "RISCO_ATRASO": (True, "Previsão indica risco de passar do prazo"),
     "PRAZO_ESTOURADO": (False, "Prazo contratual vencido"),
+    "SEM_SAIDA_APOS_DOC": (True, "Documentada e ainda no pátio de origem"),
+    "SEM_SINAL": (True, "Sem posição do rastreador"),
+    "PARADA_PENDENTE": (True, "Parada sem classificação"),
+    "CHEGADA_DESTINO": (True, "Chegou à geocerca do destino"),
+    "PERMANENCIA_DESTINO": (True, "No destino há muito tempo sem baixa"),
 }
 
 

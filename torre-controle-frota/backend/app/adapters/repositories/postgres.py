@@ -14,6 +14,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from ...domain.alertas import MotorAlertas
+from ...domain.gps import Entrega, Local, Macro, Parada, Posicao
 from ...domain.modelos import Alerta, Calculo, Conflito, EventoViagem, Fase, Rota, Severidade, Situacao, Snapshot, Viagem
 from ...services.torre import Torre
 from ..sources.base import CteRegistro
@@ -21,7 +22,8 @@ from .memoria import RepoMemoria
 
 JANELA_HISTORICO = timedelta(days=30)
 JANELA_RESOLVIDOS = timedelta(days=7)
-EIXO = {"FASE": "FASE", "ABERTURA": "SISTEMA", "CTE": "DOCUMENTO"}
+EIXO = {"FASE": "FASE", "ABERTURA": "SISTEMA", "CTE": "DOCUMENTO", "SAIDA": "FASE", "CHEGADA": "FASE", "ENTREGA": "FASE",
+        "MOVIMENTO": "MOVIMENTO", "PARADA_INICIO": "PARADA", "PARADA_FIM": "PARADA", "PARADA_CLASSIFICADA": "HUMANO"}
 
 
 def _j(o: Any) -> str:
@@ -40,13 +42,19 @@ def _reg_obj(d: dict) -> CteRegistro:
     d = dict(d)
     for k in ("autorizado_em", "emissao_em", "cancelado_em"):
         d[k] = _dt(d.get(k))
+    for k in ("entregas_extra", "reboques"):
+        d[k] = tuple(d.get(k) or ())
     return CteRegistro(**d)
 
 
 class RepoPostgres(RepoMemoria):
-    def __init__(self, conn: psycopg.Connection):
+    def __init__(self, conn: psycopg.Connection, pers: "Persistencia | None" = None):
         super().__init__()
-        self.conn = conn
+        self.conn, self.pers = conn, pers
+
+    def carregar_janela(self, torre, v) -> None:
+        if self.pers is not None:
+            self.pers.janela_viagem(torre, v)
 
     def novo_numero(self) -> int:
         return self.conn.execute("SELECT nextval(pg_get_serial_sequence('viagem','numero'))").fetchone()[0]
@@ -64,19 +72,30 @@ class Persistencia:
         self._cte_ini: dict[str, str] = {}
         self._n_eventos: dict[str, int] = {}
         self._carregado_em: datetime | None = None
+        self._veiculo: dict[str, str] = {}
+        self._fp_parada: dict[str, str] = {}
+        self._fp_entrega: dict[tuple[str, int], str] = {}
 
     # ------------------------------------------------------------ leitura
     def rotas(self) -> list[Rota]:
         out = []
-        for id_, desc, sla, tol, hist in self.conn.execute(
-                "SELECT id, descricao, sla_horas, tolerancia_horas, lead_time_historico_h FROM rota WHERE ativo"):
+        for id_, desc, sla, tol, hist, ol, dl, geo in self.conn.execute(
+                "SELECT id, descricao, sla_horas, tolerancia_horas, lead_time_historico_h, origem_local_id, destino_local_id, "
+                "ST_AsGeoJSON(corredor::geometry)::json FROM rota WHERE ativo"):
             o, d = desc.split(" → ")
-            out.append(Rota(str(id_), o, d, float(sla), float(tol), tuple(float(x) for x in hist)))
+            cor = tuple((la, lo) for lo, la in geo["coordinates"]) if geo else ()
+            out.append(Rota(str(id_), o, d, float(sla), float(tol), tuple(float(x) for x in hist),
+                            str(ol) if ol else None, str(dl) if dl else None, cor))
         return out
 
+    def locais(self) -> list[Local]:
+        return [Local(str(i), n, tp, la, lo, r or 500, bool(a)) for i, n, tp, la, lo, r, a in self.conn.execute(
+            "SELECT id, nome, tipo, ST_Y(geom::geometry), ST_X(geom::geometry), raio_m, autorizado_produto_perigoso "
+            "FROM local WHERE ativo ORDER BY nome")]
+
     def montar(self, fonte, clock, params=None) -> Torre:
-        t = Torre(fonte, self.rotas(), clock, params)
-        t.repo = RepoPostgres(self.conn)
+        t = Torre(fonte, self.rotas(), clock, params, self.locais())
+        t.repo = RepoPostgres(self.conn, self)
         t.alertas = MotorAlertas(t.params.ciclos_confirmacao)
         self._carregar(t, clock())
         return t
@@ -87,17 +106,27 @@ class Persistencia:
         corte = agora - JANELA_HISTORICO
         for row in c.execute("""SELECT v.id, v.numero, v.rota_id, ve.placa, coalesce(m.nome,'—'), v.fase, v.situacao,
                 v.inicio_em, v.chegada_em, v.chegada_fonte, v.parametros_snapshot, v.version,
-                k.pct_sla_consumido, k.eta_p50_em, k.eta_p80_em, k.calculado_em, k.jornada_estado
+                k.pct_sla_consumido, k.eta_p50_em, k.eta_p80_em, k.calculado_em, k.jornada_estado,
+                v.movimento::text, v.saida_origem_em, v.chegada_destino_geocerca_em, v.cliente, k.ultima_posicao_em,
+                k.km_restantes, k.gps_estado, v.veiculo_tracao_id, k.dados_defasados
               FROM viagem v JOIN veiculo ve ON ve.id = v.veiculo_tracao_id
               LEFT JOIN motorista m ON m.id = v.motorista_id
               LEFT JOIN viagem_calculo k ON k.viagem_id = v.id
               WHERE v.fase NOT IN ('ENTREGUE','CANCELADA') OR v.inicio_em >= %s ORDER BY v.numero""", (corte,)):
-            (id_, num, rota, placa, mot, fase, sit, ini, cheg, cfonte, snap, ver, pct, p50, p80, calc_em, jor) = row
+            (id_, num, rota, placa, mot, fase, sit, ini, cheg, cfonte, snap, ver, pct, p50, p80, calc_em, jor,
+             mov, saida, cheg_dest, cliente, ult_pos, km_rest, gps, vei_id, defasado) = row
             s = Snapshot(**snap)
             v = Viagem(str(id_), num, str(rota), placa, mot, [], ini, s, Fase(fase), cheg, cfonte, version=ver)
             pct = float(pct or 0)
             v.calculo = Calculo(pct, pct * s.sla_horas / 100, p50, p80, "SO_TEMPO", Situacao(sit),
                                 (jor or {}).get("histerese_ciclos_ok", 0), calc_em)
+            v.movimento, v.saida_origem_em, v.chegada_destino_em, v.cliente = mov, saida, cheg_dest, cliente
+            v.ultima_posicao_em, v.km_restantes = ult_pos, float(km_rest) if km_rest is not None else None
+            gps = gps or {}
+            v.gps_ancora_em = _dt(gps.get("ancora_em"))
+            v.ultima_lat, v.ultima_lon, v.km_percorridos = gps.get("lat"), gps.get("lon"), gps.get("km_percorridos")
+            v.calculo.cascata, v.calculo.dados_defasados = dict(gps.get("cascata", {})), bool(defasado)
+            self._veiculo[v.id] = str(vei_id)
             repo.viagens[v.id] = v
         for vid, chave in c.execute("""SELECT viagem_id, chave_acesso FROM documento_viagem WHERE viagem_id IS NOT NULL
                                        ORDER BY autorizado_em NULLS LAST, emitido_em, created_at"""):
@@ -121,7 +150,28 @@ class Persistencia:
                 v.eventos.append(EventoViagem(em, tipo, det or "", autor))
         for v in repo.viagens.values():
             self._n_eventos[v.id] = len(v.eventos)
-            self._fp_ev[v.id] = self._fp_viagem(v)  # só depois de carregar CT-es e eventos
+        ids = list(repo.viagens)
+        for row in c.execute("""SELECT p.id, p.viagem_id, p.inicio_em, p.fim_em, ST_Y(p.geom::geometry), ST_X(p.geom::geometry),
+                p.categoria, p.motivo, p.local_id, p.causa_parada_id, p.classificado_por, p.classificado_em, p.observacao,
+                (SELECT login FROM usuario WHERE id = p.classificado_por_usuario)
+              FROM parada p WHERE p.viagem_id = ANY(%s::uuid[]) ORDER BY p.inicio_em""", (ids,)):
+            (pid, vid, ini, fim, la, lo, cat, mot, loc, causa, por, por_em, obs, autor) = row
+            par = Parada(str(pid), ini, fim, la or 0.0, lo or 0.0, cat, mot, str(loc) if loc else None,
+                         str(causa) if causa else None, por, autor, por_em, obs)
+            repo.viagens[str(vid)].paradas.append(par)
+            self._fp_parada[par.id] = self._fp_par(par)
+        for vid, seq, nome, loc, cli, cheg, fimd, st in c.execute(
+                """SELECT e.viagem_id, e.sequencia, coalesce(l.nome, e.cliente, ''), e.destino_local_id, e.cliente,
+                          e.chegada_em, e.fim_descarga_em, e.status
+                   FROM entrega e LEFT JOIN local l ON l.id = e.destino_local_id
+                   WHERE e.viagem_id = ANY(%s::uuid[]) ORDER BY e.sequencia""", (ids,)):
+            ent = Entrega(seq, nome, str(loc) if loc else None, cli, cheg, fimd, st)
+            repo.viagens[str(vid)].entregas.append(ent)
+            self._fp_entrega[(str(vid), seq)] = self._fp_ent(ent)
+        for vid, placa in c.execute("""SELECT vc.viagem_id, ve.placa FROM viagem_composicao vc JOIN veiculo ve ON ve.id = vc.veiculo_id
+                                       WHERE vc.viagem_id = ANY(%s::uuid[]) AND vc.posicao > 0 ORDER BY vc.posicao""", (ids,)):
+            repo.viagens[str(vid)].reboques.append(placa)
+        self._carregar_posicoes(t)
         for row in c.execute("""SELECT id, tipo, detalhe, status, resolucao, resolvido_em, created_at,
                 (SELECT login FROM usuario WHERE id = resolvido_por) FROM conflito
                 WHERE status = 'ABERTO' OR resolvido_em >= %s""", (agora - JANELA_RESOLVIDOS,)):
@@ -141,12 +191,53 @@ class Persistencia:
             t.alertas.alertas[a.id] = a
             self._fp_alerta[a.id] = _j(asdict(a))
             self._fp_alerta_ev[a.id] = self._fp_alerta_evento(a)
+        for v in repo.viagens.values():
+            self._fp_ev[v.id] = self._fp_viagem(v)  # só depois de carregar CT-es, eventos, paradas e entregas
+
+    def _carregar_posicoes(self, t: Torre) -> None:
+        for v in t.repo.viagens.values():
+            if v.ativa:
+                self.janela_viagem(t, v)
+
+    def janela_viagem(self, t: Torre, v: Viagem) -> None:
+        """Janela de posições da viagem: desde a âncora (fim da última parada fechada). Se chegou posição ANTIGA desde o
+        último ciclo (recebido_em > calculado_em), recua a âncora para o início da parada afetada (reprocessa)."""
+        c, repo, p = self.conn, t.repo, t.params
+        vei = self._veiculo.get(v.id)
+        if vei is None:  # viagem aberta neste mesmo ciclo
+            r = c.execute("SELECT id FROM veiculo WHERE placa = %s", (v.placa,)).fetchone()
+            if r is None:
+                repo.posicoes[v.id], repo.macros[v.id] = [], []
+                return
+            vei = self._veiculo[v.id] = str(r[0])
+        pre = v.inicio_em - timedelta(hours=p.janela_pre_cte_h)
+        if v.gps_ancora_em and v.calculo.calculado_em:
+            tardia = c.execute("SELECT min(registrado_em) FROM posicao WHERE veiculo_id=%s AND recebido_em > %s AND registrado_em < %s",
+                               (vei, v.calculo.calculado_em, v.gps_ancora_em)).fetchone()[0]
+            if tardia is not None:
+                ini = [x.inicio_em for x in v.paradas if x.inicio_em <= tardia]
+                v.gps_ancora_em = max(ini) if ini else pre
+        desde = v.gps_ancora_em or pre
+        repo.posicoes[v.id] = [Posicao(r[0], r[1], r[2], float(r[3] or 0), r[4]) for r in c.execute(
+            "SELECT registrado_em, ST_Y(geom::geometry), ST_X(geom::geometry), velocidade_kmh, ignicao FROM posicao "
+            "WHERE veiculo_id = %s AND registrado_em >= %s AND geom IS NOT NULL ORDER BY registrado_em LIMIT 50000", (vei, desde))]
+        repo.macros[v.id] = [Macro(r[0], r[1]) for r in c.execute(
+            "SELECT registrado_em, codigo FROM macro_rastreador WHERE veiculo_id=%s AND registrado_em >= %s", (vei, desde))]
+
+    @staticmethod
+    def _fp_par(x: Parada) -> str:
+        return _j([x.inicio_em, x.fim_em, x.categoria, x.motivo, x.causa_parada_id, x.classificado_por, x.observacao, x.local_id])
+
+    @staticmethod
+    def _fp_ent(e: Entrega) -> str:
+        return _j([e.status, e.chegada_em, e.fim_descarga_em])
 
     # ------------------------------------------------------------ fingerprints
     @staticmethod
     def _fp_viagem(v: Viagem) -> str:
         return _j([v.fase.value, v.calculo.situacao.value, v.version, len(v.cte_chaves), v.chegada_em,
-                   v.chegada_fonte, v.placa, v.motorista])
+                   v.chegada_fonte, v.placa, v.motorista, v.movimento, v.saida_origem_em, v.chegada_destino_em,
+                   v.prazo_ajustado_em])
 
     @staticmethod
     def _fp_alerta_evento(a: Alerta) -> str:
@@ -160,10 +251,10 @@ class Persistencia:
     def _outbox(self, tipo: str, payload: dict) -> None:
         self.conn.execute("INSERT INTO outbox_evento (tipo, payload) VALUES (%s, %s)", (tipo, Jsonb(payload)))
 
-    def _id_veiculo(self, placa: str) -> str:
+    def _id_veiculo(self, placa: str, papel: str = "TRACAO") -> str:
         return str(self.conn.execute(
-            "INSERT INTO veiculo (placa, papel) VALUES (%s, 'TRACAO') ON CONFLICT (placa) DO UPDATE SET placa = EXCLUDED.placa "
-            "RETURNING id", (placa,)).fetchone()[0])
+            "INSERT INTO veiculo (placa, papel) VALUES (%s, %s) ON CONFLICT (placa) DO UPDATE SET placa = EXCLUDED.placa "
+            "RETURNING id", (placa, papel)).fetchone()[0])
 
     def _id_motorista(self, nome: str) -> str | None:
         if nome in ("", "—"):
@@ -183,31 +274,52 @@ class Persistencia:
                 snap = asdict(v.snapshot)
                 c.execute("""INSERT INTO viagem (id, numero, fase, situacao, veiculo_tracao_id, motorista_id, rota_id, inicio_em,
                         chegada_em, chegada_fonte, baixa_registrada_em, entregue_em, prazo_contratual_em, prazo_ajustado_em,
-                        parametros_snapshot, version)
+                        parametros_snapshot, version, movimento, saida_origem_em, chegada_destino_geocerca_em, cliente)
                       VALUES (%(id)s,%(num)s,%(fase)s,%(sit)s,%(vei)s,%(mot)s,%(rota)s,%(ini)s,%(cheg)s,%(cf)s,%(baixa)s,%(ent)s,
-                        %(pc)s,%(pa)s,%(snap)s,%(ver)s)
+                        %(pc)s,%(pa)s,%(snap)s,%(ver)s,%(mov)s::estado_movimento,%(saida)s,%(cd)s,%(cli)s)
                       ON CONFLICT (id) DO UPDATE SET fase=EXCLUDED.fase, situacao=EXCLUDED.situacao, chegada_em=EXCLUDED.chegada_em,
                         chegada_fonte=EXCLUDED.chegada_fonte, baixa_registrada_em=EXCLUDED.baixa_registrada_em,
-                        entregue_em=EXCLUDED.entregue_em, version=EXCLUDED.version""",
+                        entregue_em=EXCLUDED.entregue_em, version=EXCLUDED.version, prazo_ajustado_em=EXCLUDED.prazo_ajustado_em,
+                        movimento=EXCLUDED.movimento, saida_origem_em=EXCLUDED.saida_origem_em,
+                        chegada_destino_geocerca_em=EXCLUDED.chegada_destino_geocerca_em""",
                           dict(id=v.id, num=v.numero, fase=v.fase.value, sit=v.calculo.situacao.value,
                                vei=self._id_veiculo(v.placa), mot=self._id_motorista(v.motorista), rota=v.rota_id,
                                ini=v.inicio_em, cheg=v.chegada_em, cf=v.chegada_fonte,
                                baixa=v.chegada_em if v.chegada_fonte == "BAIXA_MANUAL" else None,
                                ent=v.chegada_em if v.fase == Fase.ENTREGUE else None, pc=v.prazo_contratual_em,
-                               pa=v.prazo_ajustado_em, snap=Jsonb(snap), ver=v.version))
+                               pa=v.prazo_ajustado_em, snap=Jsonb(snap), ver=v.version, mov=v.movimento,
+                               saida=v.saida_origem_em, cd=v.chegada_destino_em, cli=v.cliente))
+                if novo:  # composição veicular: 0 = tração, 1..3 = reboques
+                    c.execute("INSERT INTO viagem_composicao (viagem_id, posicao, veiculo_id) VALUES (%s,0,%s) ON CONFLICT DO NOTHING",
+                              (v.id, self._id_veiculo(v.placa)))
+                    for i, rb in enumerate(v.reboques[:3], 1):
+                        c.execute("INSERT INTO viagem_composicao (viagem_id, posicao, veiculo_id) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
+                                  (v.id, i, self._id_veiculo(rb, "REBOQUE")))
                 self._outbox("viagem.atualizada", {"viagem_id": v.id, "numero": v.numero, "fase": v.fase.value,
                                                    "situacao": v.calculo.situacao.value})
                 self._fp_ev[v.id] = fp
             k = v.calculo
             if v.ativa or novo or k.calculado_em:
+                cs = k.cascata
+                gps = {"ancora_em": v.gps_ancora_em, "lat": v.ultima_lat, "lon": v.ultima_lon,
+                       "km_percorridos": v.km_percorridos, "cascata": cs}
                 c.execute("""INSERT INTO viagem_calculo (viagem_id, calculado_em, motor_versao, eta_modo, eta_p50_em, eta_p80_em,
-                        pct_sla_consumido, jornada_estado)
-                      VALUES (%s,%s,%s,'SO_TEMPO',%s,%s,%s,%s)
+                        pct_sla_consumido, jornada_estado, ultima_posicao_em, dados_defasados, km_restantes, gps_estado,
+                        h_patio_origem, h_direcao, h_orcada, h_extraordinaria_justificada, h_nao_justificada, h_pendente, h_destino)
+                      VALUES (%s,%s,%s,'SO_TEMPO',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                       ON CONFLICT (viagem_id) DO UPDATE SET calculado_em=EXCLUDED.calculado_em, eta_p50_em=EXCLUDED.eta_p50_em,
                         eta_p80_em=EXCLUDED.eta_p80_em, pct_sla_consumido=EXCLUDED.pct_sla_consumido,
-                        jornada_estado=EXCLUDED.jornada_estado""",
+                        jornada_estado=EXCLUDED.jornada_estado, ultima_posicao_em=EXCLUDED.ultima_posicao_em,
+                        dados_defasados=EXCLUDED.dados_defasados, km_restantes=EXCLUDED.km_restantes, gps_estado=EXCLUDED.gps_estado,
+                        h_patio_origem=EXCLUDED.h_patio_origem, h_direcao=EXCLUDED.h_direcao, h_orcada=EXCLUDED.h_orcada,
+                        h_extraordinaria_justificada=EXCLUDED.h_extraordinaria_justificada,
+                        h_nao_justificada=EXCLUDED.h_nao_justificada, h_pendente=EXCLUDED.h_pendente, h_destino=EXCLUDED.h_destino""",
                           (v.id, k.calculado_em or agora, v.snapshot.versao_regras, k.eta_p50, k.eta_p80,
-                           round(k.pct_sla, 1), Jsonb({"histerese_ciclos_ok": k.ciclos_ok})))
+                           round(k.pct_sla, 1), Jsonb({"histerese_ciclos_ok": k.ciclos_ok}), v.ultima_posicao_em,
+                           k.dados_defasados, v.km_restantes, Jsonb(gps, dumps=_j),
+                           cs.get("PATIO_ORIGEM"), cs.get("DIRECAO"), cs.get("ORCADO"), cs.get("EXTRAORDINARIO"),
+                           cs.get("NAO_JUSTIFICADO"), cs.get("PENDENTE"),
+                           (cs.get("FILA_DESTINO", 0) + cs.get("DESCARGA", 0)) if cs else None))
                 c.execute("UPDATE viagem SET situacao = %s WHERE id = %s AND situacao <> %s",
                           (k.situacao.value, v.id, k.situacao.value))
         # 2. documentos
@@ -235,6 +347,42 @@ class Persistencia:
                       VALUES (%s,%s,%s,%s,%s,%s)""", (v.id, EIXO.get(e.tipo, "SISTEMA"), e.tipo, e.em,
                                                        Jsonb({"detalhe": e.detalhe}), e.autor))
             self._n_eventos[v.id] = len(v.eventos)
+        # 3b. paradas, entregas (precisam existir antes de alertas/consultas)
+        if repo.paradas_removidas:
+            c.execute("UPDATE parada SET causa_parada_id = NULL WHERE causa_parada_id = ANY(%s::uuid[])", (repo.paradas_removidas,))
+            c.execute("DELETE FROM parada WHERE id = ANY(%s::uuid[])", (repo.paradas_removidas,))
+            for pid in repo.paradas_removidas:
+                self._fp_parada.pop(pid, None)
+            repo.paradas_removidas.clear()
+        for v in repo.viagens.values():
+            for par in sorted(v.paradas, key=lambda x: x.inicio_em):
+                fp = self._fp_par(par)
+                if self._fp_parada.get(par.id) == fp:
+                    continue
+                c.execute("""INSERT INTO parada (id, viagem_id, inicio_em, fim_em, geom, local_id, categoria, motivo, causa_parada_id,
+                        classificado_por, classificado_por_usuario, classificado_em, observacao)
+                      VALUES (%s,%s,%s,%s,ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography,%s,%s,%s,%s,%s,
+                        (SELECT id FROM usuario WHERE login=%s),%s,%s)
+                      ON CONFLICT (id) DO UPDATE SET inicio_em=EXCLUDED.inicio_em, fim_em=EXCLUDED.fim_em, geom=EXCLUDED.geom,
+                        local_id=EXCLUDED.local_id, categoria=EXCLUDED.categoria, motivo=EXCLUDED.motivo,
+                        causa_parada_id=EXCLUDED.causa_parada_id, classificado_por=EXCLUDED.classificado_por,
+                        classificado_por_usuario=EXCLUDED.classificado_por_usuario, classificado_em=EXCLUDED.classificado_em,
+                        observacao=EXCLUDED.observacao""",
+                          (par.id, v.id, par.inicio_em, par.fim_em, par.lon, par.lat, par.local_id, par.categoria, par.motivo,
+                           par.causa_parada_id, par.classificado_por, par.classificado_autor, par.classificado_em, par.observacao))
+                self._outbox("parada.atualizada", {"viagem_id": v.id, "parada_id": par.id, "categoria": par.categoria,
+                                                   "motivo": par.motivo})
+                self._fp_parada[par.id] = fp
+            for e in v.entregas:
+                fp = self._fp_ent(e)
+                if self._fp_entrega.get((v.id, e.sequencia)) == fp:
+                    continue
+                c.execute("""INSERT INTO entrega (viagem_id, sequencia, cliente, destino_local_id, chegada_em, fim_descarga_em, status)
+                      VALUES (%s,%s,%s,%s,%s,%s,%s)
+                      ON CONFLICT (viagem_id, sequencia) DO UPDATE SET chegada_em=EXCLUDED.chegada_em,
+                        fim_descarga_em=EXCLUDED.fim_descarga_em, status=EXCLUDED.status""",
+                          (v.id, e.sequencia, e.cliente, e.local_id, e.chegada_em, e.fim_descarga_em, e.status))
+                self._fp_entrega[(v.id, e.sequencia)] = fp
         # 4. conflitos
         for cf in repo.conflitos.values():
             fp = self._fp_conflito(cf)
@@ -301,9 +449,12 @@ class Persistencia:
         return {"instancia": r[0], "heartbeat_em": r[1], "idade_s": (r[4] - r[1]).total_seconds(),
                 "duracao_ms": r[2], "status": r[3]}
 
-    def estado_fonte(self) -> dict:
-        r = self.conn.execute("SELECT fonte, finalizado_em, status, erro FROM execucao_ingestao ORDER BY id DESC LIMIT 1").fetchone()
-        ok = self.conn.execute("SELECT max(finalizado_em) FROM execucao_ingestao WHERE status='OK'").fetchone()[0]
+    def estado_fonte(self, prefixo: str = "ttl") -> dict:
+        like = prefixo + "%"
+        r = self.conn.execute("SELECT fonte, finalizado_em, status, erro FROM execucao_ingestao WHERE fonte LIKE %s "
+                              "ORDER BY id DESC LIMIT 1", (like,)).fetchone()
+        ok = self.conn.execute("SELECT max(finalizado_em) FROM execucao_ingestao WHERE status='OK' AND fonte LIKE %s",
+                               (like,)).fetchone()[0]
         if not r:
             return {"nome": None, "ultima_leitura_ok_em": None, "erro": None}
         return {"nome": r[0], "ultima_leitura_ok_em": ok, "erro": r[3] if r[2] == "ERRO" else None}

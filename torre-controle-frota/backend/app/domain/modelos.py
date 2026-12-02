@@ -59,6 +59,9 @@ class Rota:
     tolerancia_horas: float
     # lead times históricos (h) usados no ETA sem GPS (modo SO_TEMPO)
     historico_lead_time_h: tuple[float, ...] = ()
+    origem_local_id: str | None = None
+    destino_local_id: str | None = None
+    corredor: tuple[tuple[float, float], ...] = ()  # (lat, lon)
 
 
 @dataclass
@@ -69,6 +72,27 @@ class Parametros:
     ciclos_confirmacao: int = 3
     sem_saida_apos_doc_min: int = 60
     fechamento_presumido_h: float = 2.0
+    # --- GPS e paradas (Fase 3) ---
+    parada_raio_m: int = 150
+    parada_min_minutos: int = 15
+    saida_parada_posicoes: int = 3
+    vel_parada_kmh: float = 5.0
+    sem_sinal_min: int = 30
+    sem_sinal_critico_min: int = 90
+    saida_km: float = 2.0
+    saida_posicoes_confirmacao: int = 3
+    chegada_posicoes_confirmacao: int = 2
+    raio_local_padrao_m: int = 500
+    descanso_interjornada_min: int = 660          # 11 h contínuas (parâmetro legal — validar com o jurídico)
+    pausa_direcao_min: int = 30
+    pausa_max_min: int = 90
+    pausa_janela_min: int = 120
+    abastecimento_max_min: int = 45
+    descansos_orcados: int = 1                    # descansos de 11 h previstos no SLA da rota
+    parada_pendente_atencao_min: int = 45
+    parada_pendente_critico_min: int = 120
+    permanencia_destino_h: float = 4.0
+    janela_pre_cte_h: float = 12.0                # posições antes do CT-e (origem da espera)
     versao_regras: str = "fase1-0.1"
 
 
@@ -93,6 +117,8 @@ class Calculo:
     situacao: Situacao = Situacao.NO_PRAZO
     ciclos_ok: int = 0
     calculado_em: datetime | None = None
+    cascata: dict[str, float] = field(default_factory=dict)
+    dados_defasados: bool = False
 
 
 @dataclass
@@ -119,6 +145,20 @@ class Viagem:
     calculo: Calculo = field(default_factory=Calculo)
     eventos: list[EventoViagem] = field(default_factory=list)
     version: int = 1
+    cliente: str | None = None
+    # --- Fase 3 ---
+    movimento: str = "DESCONHECIDO"
+    saida_origem_em: datetime | None = None
+    chegada_destino_em: datetime | None = None  # entrada na geocerca do último destino
+    ultima_posicao_em: datetime | None = None
+    ultima_lat: float | None = None
+    ultima_lon: float | None = None
+    km_percorridos: float | None = None
+    km_restantes: float | None = None
+    gps_ancora_em: datetime | None = None
+    paradas: list[Any] = field(default_factory=list)
+    entregas: list[Any] = field(default_factory=list)
+    reboques: list[str] = field(default_factory=list)
 
     @property
     def prazo_contratual_em(self) -> datetime:
@@ -127,7 +167,9 @@ class Viagem:
 
     @property
     def prazo_ajustado_em(self) -> datetime:
-        return self.prazo_contratual_em  # sem extraordinário até a Fase 3
+        extra = sum(p.duracao_min(self.chegada_em or self.inicio_em) for p in self.paradas
+                    if p.categoria == "EXTRAORDINARIA_JUSTIFICADA" and p.fim_em is not None)
+        return self.prazo_contratual_em + timedelta(minutes=extra)
 
     @property
     def ativa(self) -> bool:

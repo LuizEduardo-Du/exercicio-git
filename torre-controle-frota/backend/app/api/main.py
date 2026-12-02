@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
@@ -12,6 +13,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from ..config import Settings, settings
+from ..domain.cascata import calcular_cascata
 from ..domain.modelos import Fase, TransicaoInvalida
 from ..domain.prazo import cor_painel
 from ..infra.db import criar_pool
@@ -22,6 +24,7 @@ from .seguranca import COOKIE, COOKIE_CSRF, PERFIS, Usuario, exigir
 from .sse import Notificador, gerar_eventos
 
 FRONT = Path(__file__).resolve().parents[3] / "frontend"
+TILES = Path(__file__).resolve().parents[3] / "data" / "tiles"
 
 
 class Login(BaseModel):
@@ -45,6 +48,12 @@ class Motivo(BaseModel):
     motivo: str
 
 
+class ClassificarParada(BaseModel):
+    categoria: str
+    motivo: str = ""
+    observacao: str | None = None
+
+
 class NovoUsuario(BaseModel):
     nome: str
     login: str = Field(min_length=3)
@@ -65,8 +74,11 @@ def problema(status: int, titulo: str, detalhe: str = "") -> JSONResponse:  # RF
                         status_code=status, media_type="application/problem+json")
 
 
-def viagem_json(t: Torre, v) -> dict:
+def viagem_json(t: Torre, v, detalhe: bool = False) -> dict:
     d = jsonable_encoder(v)
+    if not detalhe:
+        d.pop("eventos", None)
+        d.pop("paradas", None)
     d["prazo_contratual_em"] = v.prazo_contratual_em
     d["prazo_ajustado_em"] = v.prazo_ajustado_em
     d["cor"] = cor_painel(v)
@@ -131,7 +143,7 @@ def create_app(cfg: Settings | None = None, pool=None) -> FastAPI:
     # ------------------------------------------------------------------ saúde e resumo
     def _resumo(t: Torre, p) -> dict:
         r = t.resumo()
-        r["motor"], r["fonte"] = p.estado_motor(), p.estado_fonte()
+        r["motor"], r["fonte"], r["rastreador"] = p.estado_motor(), p.estado_fonte("ttl"), p.estado_fonte("rastreador")
         return r
 
     @app.get("/api/v1/health")
@@ -143,7 +155,8 @@ def create_app(cfg: Settings | None = None, pool=None) -> FastAPI:
             return JSONResponse({"status": "falha", "banco": False, "erro": str(e)}, status_code=503)
         idade = r["motor"]["idade_s"]
         motor_ok = idade is not None and idade < 3 * cfg.ciclo_s  # RF-28: faixa em ≤ 3 ciclos
-        return {"status": "ok" if motor_ok and not r["fonte"]["erro"] else "degradado", "banco": True,
+        erro = r["fonte"]["erro"] or r["rastreador"]["erro"]
+        return {"status": "ok" if motor_ok and not erro else "degradado", "banco": True,
                 "motor_ok": motor_ok, **jsonable_encoder(r)}
 
     @app.get("/api/v1/dashboard/resumo")
@@ -176,7 +189,108 @@ def create_app(cfg: Settings | None = None, pool=None) -> FastAPI:
             if v is None:
                 raise HTTPException(404, "viagem não encontrada")
             resp.headers["ETag"] = f'"{v.version}"'
-            return viagem_json(t, v)
+            return viagem_json(t, v, detalhe=True)
+
+    @app.get("/api/v1/viagens/{vid}/cascata")
+    def cascata(vid: str, _: Usuario = exigir("VISUALIZADOR")):
+        with leitura(app.state.pool) as (t, _p):
+            v = t.repo.viagens.get(vid)
+            if v is None:
+                raise HTTPException(404, "viagem não encontrada")
+            c = calcular_cascata(v, t.clock())
+            return {"total_h": round(c.total_h, 2), "incompleta": c.incompleta, "cobertura_pct": round(c.cobertura_pct, 1),
+                    "segmentos": {k: round(x, 2) for k, x in c.segmentos.items()},
+                    "extraordinarias": {k: round(x, 2) for k, x in c.extraordinarias.items()},
+                    "soma_h": round(c.soma_h(), 2)}
+
+    @app.get("/api/v1/viagens/{vid}/timeline")
+    def timeline(vid: str, _: Usuario = exigir("VISUALIZADOR")):
+        with leitura(app.state.pool) as (t, _p):
+            v = t.repo.viagens.get(vid)
+            if v is None:
+                raise HTTPException(404, "viagem não encontrada")
+            itens = [{"em": e.em, "eixo": e.tipo, "texto": e.detalhe, "autor": e.autor} for e in v.eventos]
+            itens += [{"em": a.aberto_em, "eixo": "ALERTA", "texto": f"{a.regra} ({a.severidade.value}) — {a.mensagem}",
+                       "autor": "sistema", "status": a.status} for a in t.alertas.alertas.values() if a.viagem_id == vid]
+            return jsonable_encoder(sorted(itens, key=lambda x: x["em"]))
+
+    @app.get("/api/v1/viagens/{vid}/posicoes")
+    def posicoes(vid: str, desde: str | None = None, _: Usuario = exigir("VISUALIZADOR")):
+        with app.state.pool.connection() as c:
+            r = c.execute("SELECT veiculo_tracao_id, inicio_em FROM viagem WHERE id = %s", (vid,)).fetchone()
+            if r is None:
+                raise HTTPException(404, "viagem não encontrada")
+            ini = desde or (r[1] - timedelta(hours=1)).isoformat()
+            rows = c.execute("SELECT registrado_em, ST_Y(geom::geometry), ST_X(geom::geometry), velocidade_kmh FROM posicao "
+                             "WHERE veiculo_id=%s AND registrado_em >= %s AND geom IS NOT NULL ORDER BY registrado_em LIMIT 20000",
+                             (r[0], ini)).fetchall()
+        passo = max(1, len(rows) // 2000)  # no máximo ~2000 pontos para o mapa
+        return jsonable_encoder({"total": len(rows), "pontos": [[a, b, c_, float(d or 0)] for a, b, c_, d in rows[::passo]]})
+
+    @app.get("/api/v1/mapa/base")
+    def mapa_base(_: Usuario = exigir("VISUALIZADOR")):
+        with leitura(app.state.pool) as (t, _p):
+            rota = next(iter(t.rotas_id.values()), None)
+            return {"locais": [{"id": loc.id, "nome": loc.nome, "tipo": loc.tipo, "lat": loc.lat, "lon": loc.lon,
+                                "raio_m": loc.raio_m} for loc in t.locais],
+                    "corredor": [[lo, la] for la, lo in (rota.corredor if rota else ())],
+                    "pmtiles": (TILES / "bahia.pmtiles").exists()}
+
+    @app.get("/tiles/{nome}.pmtiles")
+    def tiles(nome: str):
+        arq = TILES / f"{nome}.pmtiles"
+        if "/" in nome or not arq.exists():
+            raise HTTPException(404, "arquivo de mapa não instalado (veja tools/gerar_pmtiles.md)")
+        return FileResponse(arq, media_type="application/octet-stream")  # suporta Range (necessário ao PMTiles)
+
+    @app.post("/api/v1/paradas/{pid}/classificar")
+    def classificar_parada(pid: str, b: ClassificarParada, req: Request, u: Usuario = exigir("PLANTONISTA")):
+        with app.state.pool.connection() as c:
+            r = c.execute("SELECT viagem_id FROM parada WHERE id = %s", (pid,)).fetchone()
+        if r is None:
+            raise HTTPException(404, "parada não encontrada")
+        with escrita(app.state.pool, None) as (t, p):
+            vid = str(r[0])
+            if vid not in t.repo.viagens:
+                raise HTTPException(404, "viagem fora da janela de processamento")
+            par = next(x for x in t.repo.viagens[vid].paradas if x.id == pid)
+            antes = {"categoria": par.categoria, "motivo": par.motivo}
+            try:
+                v = t.classificar_parada(vid, pid, b.categoria, b.motivo, b.observacao, u.login)
+            except TransicaoInvalida as e:
+                raise HTTPException(422, str(e))
+            p.auditar(u.id, "PARADA_CLASSIFICADA", "parada", pid, antes,
+                      {"categoria": b.categoria, "motivo": b.motivo, "observacao": b.observacao}, ip(req) or None)
+            return {"ok": True, "prazo_ajustado_em": jsonable_encoder(v.prazo_ajustado_em)}
+
+    @app.get("/api/v1/kpis/qualidade-baixa")
+    def qualidade_baixa(agrupar: str = "cliente", _: Usuario = exigir("VISUALIZADOR")):
+        """RF-24: atraso entre a entrada na geocerca do destino e a baixa manual. Baixa tardia infla o lead time."""
+        if agrupar not in ("cliente", "usuario"):
+            raise HTTPException(422, "agrupar deve ser cliente ou usuario")
+        grupo = "coalesce(v.cliente, '—')" if agrupar == "cliente" else "coalesce(e.autor, '—')"
+        with app.state.pool.connection() as c:
+            rows = c.execute(f"""SELECT {grupo} AS g, count(*),
+                  avg(x.h), percentile_cont(0.5) WITHIN GROUP (ORDER BY x.h), max(x.h)
+                FROM viagem v
+                LEFT JOIN LATERAL (SELECT autor FROM evento_viagem WHERE viagem_id = v.id AND tipo = 'FASE'
+                                   AND payload->>'detalhe' LIKE '%%→ ENTREGUE%%' ORDER BY id DESC LIMIT 1) e ON true
+                CROSS JOIN LATERAL (SELECT extract(epoch FROM (v.baixa_registrada_em - v.chegada_destino_geocerca_em)) / 3600 AS h) x
+                WHERE v.baixa_registrada_em IS NOT NULL AND v.chegada_destino_geocerca_em IS NOT NULL
+                GROUP BY 1 ORDER BY 3 DESC""").fetchall()
+        return [{"grupo": g, "viagens": n, "media_h": round(float(m), 2), "mediana_h": round(float(md), 2), "max_h": round(float(mx), 2)}
+                for g, n, m, md, mx in rows]
+
+    @app.get("/api/v1/kpis/cascata")
+    def kpi_cascata(_: Usuario = exigir("VISUALIZADOR")):
+        """Média das horas por segmento da cascata (viagens ativas e dos últimos 30 dias)."""
+        with app.state.pool.connection() as c:
+            r = c.execute("""SELECT count(*), avg(h_patio_origem), avg(h_direcao), avg(h_orcada), avg(h_extraordinaria_justificada),
+                       avg(h_nao_justificada), avg(h_pendente), avg(h_destino) FROM viagem_calculo k
+                     JOIN viagem v ON v.id = k.viagem_id WHERE k.h_patio_origem IS NOT NULL
+                       AND v.fase <> 'CANCELADA' AND v.inicio_em > now() - interval '30 days'""").fetchone()
+        nomes = ["PATIO_ORIGEM", "DIRECAO", "ORCADO", "EXTRAORDINARIO", "NAO_JUSTIFICADO", "PENDENTE", "DESTINO"]
+        return {"viagens": r[0], "media_h": {n: round(float(x or 0), 2) for n, x in zip(nomes, r[1:])}}
 
     @app.patch("/api/v1/viagens/{vid}/fase")
     def fase(vid: str, b: MudarFase, req: Request, if_match: str | None = Header(None),

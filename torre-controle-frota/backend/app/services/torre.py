@@ -7,6 +7,7 @@ from typing import Callable
 from ..adapters.repositories.memoria import RepoMemoria
 from ..adapters.sources.base import CteRegistro, SourceAdapter
 from ..domain.alertas import MotorAlertas
+from ..domain.gps import Entrega, Local
 from ..domain.modelos import (
     Conflito,
     EventoViagem,
@@ -28,8 +29,9 @@ class VersaoConflitante(Exception):
 
 class Torre:
     def __init__(self, fonte: SourceAdapter, rotas: list[Rota], clock: Callable[[], datetime],
-                 params: Parametros | None = None):
+                 params: Parametros | None = None, locais: list[Local] | None = None):
         self.fonte, self.clock = fonte, clock
+        self.locais: list[Local] = locais or []
         self.params = params or Parametros()
         self.rotas = {(r.origem, r.destino): r for r in rotas}
         self.rotas_id = {r.id: r for r in rotas}
@@ -113,6 +115,14 @@ class Torre:
                    inicio, snap)
         v.eventos.append(EventoViagem(agora, "ABERTURA", f"Aberta pelo CT-e {r.chave}"
                                       + (" (início estimado: contingência)" if snap.inicio_estimado else ""), autor))
+        v.cliente, v.reboques = r.cliente, list(r.reboques)
+        por_nome = {loc.nome: loc for loc in self.locais}
+        for nome in r.entregas_extra:  # entregas intermediárias (multi-entrega, RF-26)
+            if nome in por_nome:
+                v.entregas.append(Entrega(len(v.entregas) + 1, nome, por_nome[nome].id, r.cliente))
+        destino = next((loc for loc in self.locais if loc.id == rota.destino_local_id), None)
+        if destino is not None:
+            v.entregas.append(Entrega(len(v.entregas) + 1, destino.nome, destino.id, r.cliente))
         self.repo.viagens[v.id] = v
         self.repo.cte_para_viagem[r.chave] = v.id
         self.repo.cte_vistos.add(r.chave)
@@ -147,7 +157,10 @@ class Torre:
             if not v.ativa:
                 self.alertas.resolver_do_escopo(esc, f"viagem {v.fase.value.lower()}", agora)
                 continue
+            self._gps(v, agora)
             c = recalcular(v, self.rotas_id[v.rota_id], agora)
+            if not v.ativa:  # o GPS pode ter encerrado a fase (ex.: não ocorre hoje; proteção)
+                continue
             recente = (agora - v.eventos[0].em) < timedelta(minutes=30)
             self.alertas.avaliar("INICIO_ACOMPANHAMENTO", esc, recente, Severidade.INFO,
                                  f"Viagem #{v.numero} aberta ({v.placa})", agora, v.id)
@@ -165,6 +178,35 @@ class Torre:
                 self.alertas.resolver_do_escopo(esc, "conflito resolvido", agora)
         self.heartbeat_em = self.clock()
         self.ultima_duracao_ms = int((self.heartbeat_em - t0).total_seconds() * 1000)
+
+    def _gps(self, v: Viagem, agora: datetime) -> None:
+        """Processa as posições da janela e avalia os alertas que dependem de GPS (§10.7)."""
+        from .gps import processar_viagem
+        p, esc = self.params, f"viagem:{v.id}"
+        if v.id not in self.repo.posicoes:  # viagem aberta neste ciclo: busca a janela de posições agora
+            self.repo.carregar_janela(self, v)
+        processar_viagem(self, v, self.repo.posicoes.get(v.id, []), self.repo.macros.get(v.id, []), agora)
+        tem_gps = v.ultima_posicao_em is not None
+        if not tem_gps:
+            return
+        al = self.alertas.avaliar
+        al("SEM_SAIDA_APOS_DOC", esc, v.fase == Fase.DOCUMENTADA and v.saida_origem_em is None
+           and (agora - v.inicio_em) > timedelta(minutes=p.sem_saida_apos_doc_min), Severidade.ATENCAO,
+           f"#{v.numero} {v.placa}: documentada há {(agora - v.inicio_em).total_seconds() / 3600:.1f} h e ainda no pátio",
+           agora, v.id)
+        sem = (agora - v.ultima_posicao_em).total_seconds() / 60
+        al("SEM_SINAL", esc, sem > p.sem_sinal_min, Severidade.CRITICO if sem > p.sem_sinal_critico_min else Severidade.ATENCAO,
+           f"#{v.numero} {v.placa}: sem posição há {sem:.0f} min", agora, v.id)
+        pend = max((x.duracao_min(agora) for x in v.paradas if x.categoria == "PENDENTE" and x.motivo is None), default=0.0)
+        al("PARADA_PENDENTE", esc, pend > p.parada_pendente_atencao_min,
+           Severidade.CRITICO if pend > p.parada_pendente_critico_min else Severidade.ATENCAO,
+           f"#{v.numero} {v.placa}: parada sem classificação há {pend:.0f} min", agora, v.id)
+        no_dest = v.fase == Fase.NO_DESTINO and v.chegada_destino_em is not None
+        h_dest = (agora - v.chegada_destino_em).total_seconds() / 3600 if no_dest else 0.0
+        al("CHEGADA_DESTINO", esc, no_dest and h_dest < 0.5, Severidade.INFO,
+           f"#{v.numero} {v.placa}: chegou ao destino", agora, v.id)
+        al("PERMANENCIA_DESTINO", esc, no_dest and h_dest > p.permanencia_destino_h, Severidade.ATENCAO,
+           f"#{v.numero} {v.placa}: no destino há {h_dest:.1f} h sem baixa", agora, v.id)
 
     # ---------------------------------------------------------------- ações humanas
     def mudar_fase_manual(self, viagem_id: str, nova: Fase, motivo: str, autor: str,
@@ -201,6 +243,19 @@ class Torre:
         cf.status, cf.resolvido_em, cf.resolucao, cf.resolvido_por = "RESOLVIDO", agora, f"{acao}: {motivo}", autor
         self.alertas.resolver_do_escopo(f"conflito:{cf.id}", f"{acao}: {motivo}", agora)
         return cf
+
+    def classificar_parada(self, viagem_id: str, parada_id: str, categoria: str, motivo: str, observacao: str | None,
+                           autor: str) -> Viagem:
+        """Classificação manual (RF-08): prevalece sobre a automática; o prazo ajustado e a cascata acompanham."""
+        from ..domain.cascata import calcular_cascata
+        from ..domain.paradas import aplicar_orcamento_descanso
+        from .gps import reclassificar_manual
+        v = self.repo.viagens[viagem_id]
+        agora = self.clock()
+        reclassificar_manual(v, parada_id, categoria, motivo, observacao, autor, agora)
+        aplicar_orcamento_descanso(v.paradas, self.params)
+        v.calculo.cascata = {k: round(x, 4) for k, x in calcular_cascata(v, agora).segmentos.items()}
+        return v
 
     # ---------------------------------------------------------------- consultas
     def resumo(self) -> dict:
