@@ -1,15 +1,10 @@
-# Esqueleto (Fase 1/2). Serviços: db, api, worker, proxy.
+# Fase 1: só a API (com o ciclo embutido) e dados FICTÍCIOS. Banco/worker/proxy entram na Fase 2.
 services:
-  db:
-    image: postgis/postgis:16-3.4
-    environment:
-      POSTGRES_DB: torre
-      POSTGRES_USER: torre
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?defina no .env}
-    volumes: [pgdata:/var/lib/postgresql/data]
+  torre:
+    build: { context: .., dockerfile: backend/Dockerfile }
+    ports: ["8000:8000"]
+    environment: { TORRE_CICLO_S: "60" }
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U torre"]
-      interval: 10s
-volumes:
-  pgdata:
+      test: ["CMD", "python", "-c", "import urllib.request as u;u.urlopen('http://localhost:8000/api/v1/health')"]
+      interval: 30s

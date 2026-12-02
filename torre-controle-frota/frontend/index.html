@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Torre de Controle da Frota</title>
+<style>
+  :root{--bg:#10151c;--card:#1a222d;--tx:#e8edf3;--mut:#8b98a8;--verde:#2ecc71;--amar:#f1c40f;--verm:#ff5c5c;--br:#2a3544}
+  *{box-sizing:border-box} body{margin:0;font:15px system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+  header{display:flex;gap:16px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--br);flex-wrap:wrap}
+  h1{font-size:17px;margin:0} .sp{flex:1}
+  .selo{font-size:12px;padding:3px 8px;border-radius:10px;background:#3a2f12;color:var(--amar)}
+  .faixa{padding:8px 16px;background:var(--verm);color:#000;font-weight:700;display:none}
+  .kpis{display:flex;gap:10px;padding:12px 16px;flex-wrap:wrap}
+  .kpi{background:var(--card);border:1px solid var(--br);border-radius:8px;padding:8px 14px;min-width:120px}
+  .kpi b{display:block;font-size:24px} .kpi span{color:var(--mut);font-size:12px}
+  main{display:grid;grid-template-columns:2fr 1fr;gap:12px;padding:0 16px 16px}
+  @media(max-width:900px){main{grid-template-columns:1fr}}
+  section{background:var(--card);border:1px solid var(--br);border-radius:8px;padding:10px;overflow:auto}
+  h2{font-size:14px;margin:0 0 8px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
+  table{width:100%;border-collapse:collapse} th{text-align:left;color:var(--mut);font-size:12px;padding:4px}
+  td{padding:6px 4px;border-top:1px solid var(--br);vertical-align:middle}
+  .tag{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;font-weight:700;color:#000}
+  .verde{background:var(--verde)} .amarelo{background:var(--amar)} .vermelho{background:var(--verm)}
+  .barra{height:8px;background:#2a3544;border-radius:4px;overflow:hidden;min-width:80px}
+  .barra i{display:block;height:100%}
+  .item{border-left:4px solid var(--mut);padding:6px 8px;margin-bottom:8px;background:#141b24;border-radius:4px}
+  .item.CRITICO{border-color:var(--verm)} .item.ATENCAO{border-color:var(--amar)} .item.INFO{border-color:#5dade2}
+  .item small{color:var(--mut)} button{background:#2d3b4e;color:var(--tx);border:1px solid var(--br);border-radius:5px;padding:4px 8px;cursor:pointer;font-size:12px;margin:3px 3px 0 0}
+  button:hover{background:#3a4c64}
+  #login{max-width:320px;margin:15vh auto;background:var(--card);padding:20px;border-radius:8px;border:1px solid var(--br)}
+  #login input{width:100%;margin:6px 0;padding:8px;background:#0e131a;border:1px solid var(--br);color:var(--tx);border-radius:4px}
+  body.tv header button,body.tv .acoes{display:none} body.tv{font-size:18px} body.tv .kpi b{font-size:34px}
+</style>
+</head>
+<body>
+<div id="login" hidden>
+  <h1>Torre de Controle da Frota</h1>
+  <p><span class="selo">DADOS FICTÍCIOS — Fase 1</span></p>
+  <input id="u" placeholder="usuário" autocomplete="username">
+  <input id="s" type="password" placeholder="senha" autocomplete="current-password">
+  <button id="entrar">Entrar</button> <span id="erro" style="color:var(--verm)"></span>
+</div>
+<div id="app" hidden>
+  <header>
+    <h1>Torre de Controle da Frota</h1><span class="selo">DADOS FICTÍCIOS</span>
+    <span class="sp"></span><span id="ref" style="color:var(--mut)"></span>
+    <span id="quem" style="color:var(--mut)"></span><button id="sair">Sair</button>
+  </header>
+  <div class="faixa" id="faixa"></div>
+  <div class="kpis" id="kpis"></div>
+  <main>
+    <section><h2>Viagens ativas (maior consumo do SLA primeiro)</h2>
+      <table><thead><tr><th>#</th><th>Placa / Motorista</th><th>Situação</th><th>SLA consumido</th><th>Prazo contratual</th><th>ETA P50 / P80 (sem GPS)</th><th class="acoes"></th></tr></thead>
+      <tbody id="viagens"></tbody></table></section>
+    <div>
+      <section style="margin-bottom:12px"><h2>Alertas abertos</h2><div id="alertas"></div></section>
+      <section><h2>Fila de conflitos</h2><div id="conflitos"></div></section>
+    </div>
+  </main>
+</div>
+<script>
+const TV = new URLSearchParams(location.search).has('tv'); if (TV) document.body.classList.add('tv');
+const $ = id => document.getElementById(id);
+const fmt = d => d ? new Date(d).toLocaleString('pt-BR',{timeZone:'America/Bahia',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}) : '—';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ROT = {NO_PRAZO:'✔ No prazo', EM_RISCO:'⚠ Em risco', ATRASADA:'✖ Atrasada'};
+let timer;
+async function api(path, opt={}) {
+  const r = await fetch('/api/v1'+path, {credentials:'same-origin', headers:{'Content-Type':'application/json', ...(opt.headers||{})}, ...opt});
+  if (r.status === 401) { mostrarLogin(); throw new Error('401'); }
+  const j = await r.json().catch(()=>({}));
+  if (!r.ok) throw new Error(j.detail || j.title || r.status);
+  return j;
+}
+function mostrarLogin(){ clearInterval(timer); $('app').hidden = true; $('login').hidden = false; }
+async function acao(fn){ try { await fn(); await carregar(); } catch(e){ alert(e.message); } }
+
+async function carregar() {
+  const [res, vs, al, cf] = await Promise.all([api('/dashboard/resumo'), api('/viagens'), api('/alertas'), api('/conflitos?status=ABERTO')]);
+  $('ref').textContent = 'atualizado ' + fmt(new Date());
+  const fx = $('faixa'), idade = res.motor.idade_s;
+  const parado = idade === null || idade > 180, fonteErro = res.fonte.erro;
+  fx.style.display = (parado || fonteErro) ? 'block' : 'none';
+  fx.textContent = parado ? `⚠ MOTOR PARADO há ${idade===null?'?':Math.round(idade/60)} min — dados podem estar velhos` : `⚠ Fonte ${res.fonte.nome} com erro: ${fonteErro}`;
+  const k = (n,l)=>`<div class="kpi"><b>${n}</b><span>${l}</span></div>`;
+  $('kpis').innerHTML = k(res.viagens_ativas,'viagens ativas')+k(res.por_situacao.NO_PRAZO,'no prazo')+k(res.por_situacao.EM_RISCO,'em risco')+k(res.por_situacao.ATRASADA,'atrasadas')+k(res.conflitos_abertos,'conflitos abertos')+k(res.alertas_criticos_abertos,'alertas críticos');
+  $('viagens').innerHTML = vs.map(v => {
+    const c = v.calculo, pct = Math.min(100, c.pct_sla), cor = {verde:'var(--verde)',amarelo:'var(--amar)',vermelho:'var(--verm)'}[v.cor];
+    return `<tr><td>${v.numero}</td><td><b>${esc(v.placa)}</b><br><small>${esc(v.motorista)} · ${esc(v.fase)}</small></td>
+      <td><span class="tag ${v.cor}">${ROT[c.situacao]}</span></td>
+      <td><div class="barra"><i style="width:${pct}%;background:${cor}"></i></div><small>${c.pct_sla.toFixed(0)}% (${c.horas_decorridas.toFixed(1)} h)</small></td>
+      <td>${fmt(v.prazo_contratual_em)}${v.snapshot.inicio_estimado?' <small>(início estimado)</small>':''}</td>
+      <td>${fmt(c.eta_p50)}<br><small>${fmt(c.eta_p80)}</small></td>
+      <td class="acoes">${v.fase==='DOCUMENTADA'?`<button data-sai="${v.id}" data-v="${v.version}">Saiu</button>`:''}<button data-baixa="${v.id}" data-v="${v.version}">Dar baixa</button></td></tr>`;
+  }).join('') || '<tr><td colspan="7">Nenhuma viagem ativa</td></tr>';
+  $('alertas').innerHTML = al.map(a => `<div class="item ${a.severidade}"><b>${esc(a.regra)}</b> · ${esc(a.severidade)} · <small>${esc(a.status)}</small><br>${esc(a.mensagem)}<br><small>${fmt(a.aberto_em)}${a.reconhecido_por?' · ACK '+esc(a.reconhecido_por):''}</small>
+    <div class="acoes">${a.status==='ABERTO'?`<button data-ack="${a.id}">Reconhecer</button>`:''}<button data-res="${a.id}">Resolver</button></div></div>`).join('') || '<small>Sem alertas abertos</small>';
+  $('conflitos').innerHTML = cf.map(c => `<div class="item CRITICO"><b>${esc(c.tipo)}</b><br>${esc(c.descricao)}<br><small>${esc(c.chave_cte)}</small>
+    <div class="acoes">${c.tipo==='CTE_SEM_VEICULO'?`<button data-vinc="${c.id}">Informar placa</button>`:''}
+    ${c.tipo==='VEICULO_COM_VIAGEM_ABERTA'?`<button data-fecha="${c.id}">Fechar anterior e abrir</button>`:''}
+    ${c.tipo==='CANCELAMENTO_COM_MOVIMENTO'?`<button data-canc="${c.id}">Cancelar viagem</button><button data-mant="${c.id}">Manter viagem</button>`:''}
+    <button data-desc="${c.id}">Descartar</button></div></div>`).join('') || '<small>Nenhum conflito aberto</small>';
+}
+document.addEventListener('click', e => {
+  const d = e.target.dataset; if (!d) return;
+  const pedir = t => { const m = prompt(t); if (!m || !m.trim()) throw new Error('motivo obrigatório'); return m; };
+  const patch = (id, v, fase, t) => acao(()=>api(`/viagens/${id}/fase`, {method:'PATCH', headers:{'If-Match':`"${v}"`}, body:JSON.stringify({fase, motivo:pedir(t)})}));
+  const conf = (id, a, t, extra={}) => acao(()=>api(`/conflitos/${id}/resolver`, {method:'POST', body:JSON.stringify({acao:a, motivo:pedir(t), ...extra})}));
+  if (d.sai) patch(d.sai, d.v, 'EM_TRANSITO', 'Motivo da saída manual:');
+  if (d.baixa) patch(d.baixa, d.v, 'ENTREGUE', 'Motivo da baixa:');
+  if (d.ack) acao(()=>api(`/alertas/${d.ack}/reconhecer`, {method:'POST'}));
+  if (d.res) acao(()=>api(`/alertas/${d.res}/resolver`, {method:'POST', body:JSON.stringify({motivo:pedir('Como foi resolvido?')})}));
+  if (d.vinc) { const placa = prompt('Placa do veículo:'); if (placa) conf(d.vinc, 'VINCULAR', 'Motivo / fonte da placa:', {placa:placa.toUpperCase(), motorista:prompt('Motorista:')||null}); }
+  if (d.fecha) conf(d.fecha, 'FECHAR_ANTERIOR_E_ABRIR', 'Por que a viagem anterior já terminou?');
+  if (d.canc) conf(d.canc, 'CANCELAR_VIAGEM', 'Motivo do cancelamento:');
+  if (d.mant) conf(d.mant, 'MANTER_VIAGEM', 'Por que manter a viagem?');
+  if (d.desc) conf(d.desc, 'DESCARTAR', 'Motivo do descarte:');
+});
+async function iniciar() {
+  try { const me = await api('/auth/me'); $('quem').textContent = `${me.login} (${me.papel})`; $('login').hidden = true; $('app').hidden = false;
+    await carregar(); timer = setInterval(()=>carregar().catch(()=>{}), 30000); } catch(e){}
+}
+$('entrar').onclick = async () => { try { await api('/auth/login',{method:'POST',body:JSON.stringify({login:$('u').value,senha:$('s').value})}); $('erro').textContent=''; iniciar(); } catch(e){ $('erro').textContent = e.message; } };
+$('sair').onclick = async () => { await api('/auth/logout',{method:'POST'}).catch(()=>{}); mostrarLogin(); };
+iniciar();
+</script>
+</body></html>

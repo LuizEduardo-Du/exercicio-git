@@ -1,0 +1,182 @@
+"""Modelos de domínio da Torre Mínima (Fase 1). Sem dependência de framework."""
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from enum import Enum
+
+
+class Fase(str, Enum):
+    DOCUMENTADA = "DOCUMENTADA"
+    EM_TRANSITO = "EM_TRANSITO"
+    NO_DESTINO = "NO_DESTINO"
+    ENTREGUE = "ENTREGUE"
+    CANCELADA = "CANCELADA"
+
+
+FASES_ATIVAS = {Fase.DOCUMENTADA, Fase.EM_TRANSITO, Fase.NO_DESTINO}
+
+TRANSICOES: dict[Fase, set[Fase]] = {
+    Fase.DOCUMENTADA: {Fase.EM_TRANSITO, Fase.NO_DESTINO, Fase.ENTREGUE, Fase.CANCELADA},
+    Fase.EM_TRANSITO: {Fase.NO_DESTINO, Fase.ENTREGUE, Fase.CANCELADA},
+    Fase.NO_DESTINO: {Fase.ENTREGUE, Fase.CANCELADA},
+    Fase.ENTREGUE: set(),
+    Fase.CANCELADA: set(),
+}
+
+
+class Situacao(str, Enum):
+    NO_PRAZO = "NO_PRAZO"
+    EM_RISCO = "EM_RISCO"
+    ATRASADA = "ATRASADA"
+
+
+class Severidade(str, Enum):
+    INFO = "INFO"
+    ATENCAO = "ATENCAO"
+    CRITICO = "CRITICO"
+
+
+ORDEM_SEV = {Severidade.INFO: 0, Severidade.ATENCAO: 1, Severidade.CRITICO: 2}
+
+
+class TransicaoInvalida(Exception):
+    pass
+
+
+def novo_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+@dataclass(frozen=True)
+class Rota:
+    id: str
+    origem: str
+    destino: str
+    sla_horas: float
+    tolerancia_horas: float
+    # lead times históricos (h) usados no ETA sem GPS (modo SO_TEMPO)
+    historico_lead_time_h: tuple[float, ...] = ()
+
+
+@dataclass
+class Parametros:
+    """Valores iniciais; na Fase 2 vêm da tabela `parametro` versionada."""
+    margem_risco_h: float = 6.0
+    histerese_risco_h: float = 2.0
+    ciclos_confirmacao: int = 3
+    sem_saida_apos_doc_min: int = 60
+    fechamento_presumido_h: float = 2.0
+    versao_regras: str = "fase1-0.1"
+
+
+@dataclass
+class Snapshot:
+    sla_horas: float
+    tolerancia_horas: float
+    margem_risco_h: float
+    histerese_risco_h: float
+    ciclos_confirmacao: int
+    versao_regras: str
+    inicio_estimado: bool = False
+
+
+@dataclass
+class Calculo:
+    pct_sla: float = 0.0
+    horas_decorridas: float = 0.0
+    eta_p50: datetime | None = None
+    eta_p80: datetime | None = None
+    modo_eta: str = "SO_TEMPO"
+    situacao: Situacao = Situacao.NO_PRAZO
+    ciclos_ok: int = 0
+    calculado_em: datetime | None = None
+
+
+@dataclass
+class EventoViagem:
+    em: datetime
+    tipo: str
+    detalhe: str
+    autor: str = "sistema"
+
+
+@dataclass
+class Viagem:
+    id: str
+    numero: int
+    rota_id: str
+    placa: str
+    motorista: str
+    cte_chaves: list[str]
+    inicio_em: datetime
+    snapshot: Snapshot
+    fase: Fase = Fase.DOCUMENTADA
+    chegada_em: datetime | None = None
+    chegada_fonte: str | None = None  # BAIXA_MANUAL | PRESUMIDA
+    calculo: Calculo = field(default_factory=Calculo)
+    eventos: list[EventoViagem] = field(default_factory=list)
+    version: int = 1
+
+    @property
+    def prazo_contratual_em(self) -> datetime:
+        s = self.snapshot
+        return self.inicio_em + timedelta(hours=s.sla_horas + s.tolerancia_horas)
+
+    @property
+    def prazo_ajustado_em(self) -> datetime:
+        return self.prazo_contratual_em  # sem extraordinário até a Fase 3
+
+    @property
+    def ativa(self) -> bool:
+        return self.fase in FASES_ATIVAS
+
+    def mudar_fase(self, nova: Fase, motivo: str, autor: str, agora: datetime,
+                   fonte: str | None = None) -> None:
+        """Única porta de transição de fase (§9.4)."""
+        if nova not in TRANSICOES[self.fase]:
+            raise TransicaoInvalida(f"{self.fase.value} → {nova.value} não é permitida")
+        if not motivo.strip():
+            raise TransicaoInvalida("motivo obrigatório")
+        antiga = self.fase
+        self.fase = nova
+        if nova == Fase.ENTREGUE:
+            self.chegada_em = agora
+            self.chegada_fonte = fonte or "BAIXA_MANUAL"
+        self.version += 1
+        self.eventos.append(EventoViagem(agora, "FASE", f"{antiga.value} → {nova.value}: {motivo}", autor))
+
+
+@dataclass
+class Conflito:
+    id: str
+    tipo: str  # CTE_SEM_VEICULO | CTE_SEM_ROTA | VEICULO_COM_VIAGEM_ABERTA | CANCELAMENTO_COM_MOVIMENTO | CTE_ORFAO
+    chave_cte: str
+    descricao: str
+    criado_em: datetime
+    payload: dict
+    status: str = "ABERTO"  # ABERTO | RESOLVIDO
+    resolvido_em: datetime | None = None
+    resolucao: str | None = None
+    resolvido_por: str | None = None
+
+
+@dataclass
+class Alerta:
+    id: str
+    regra: str
+    escopo: str  # "viagem:<id>" | "conflito:<id>"
+    severidade: Severidade
+    mensagem: str
+    aberto_em: datetime
+    viagem_id: str | None = None
+    status: str = "ABERTO"  # ABERTO | RECONHECIDO | RESOLVIDO
+    condicao_ativa: bool = True
+    ciclos_falsos: int = 0
+    ultima_avaliacao_em: datetime | None = None
+    reconhecido_por: str | None = None
+    reconhecido_em: datetime | None = None
+    resolvido_em: datetime | None = None
+    resolucao: str | None = None
+    historico: list[str] = field(default_factory=list)
